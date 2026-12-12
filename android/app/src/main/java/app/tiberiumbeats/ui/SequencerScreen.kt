@@ -10,6 +10,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -69,6 +71,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tiberiumbeats.model.Fill
@@ -76,6 +80,7 @@ import app.tiberiumbeats.model.Kits
 import app.tiberiumbeats.model.MAX_ROWS
 import app.tiberiumbeats.model.RowState
 import app.tiberiumbeats.model.Starters
+import android.content.res.Configuration
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -102,101 +107,124 @@ fun SequencerScreen(vm: BeatViewModel) {
     LaunchedEffect(message) {
         message?.let { snackbar.showSnackbar(it); vm.clearMessage() }
     }
-    if (project.numSteps <= 16 && page != 0) page = 0
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // How many steps fit on one page. Set from the screen width below.
+    var perPage by remember { mutableIntStateOf(16) }
+    val pageCount = (project.numSteps / perPage).coerceAtLeast(1)
+    val curPage = page.coerceIn(0, pageCount - 1)
     // Follow the playhead to the page it is on.
-    LaunchedEffect(step, project.numSteps) {
-        if (playing && project.numSteps == 32 && step >= 0) page = step / 16
+    LaunchedEffect(step, perPage, project.numSteps) {
+        if (playing && pageCount > 1 && step >= 0) page = step / perPage
+    }
+    val actions: @Composable RowScope.() -> Unit = {
+        IconButton(onClick = vm::undo, enabled = canUndo) {
+            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+        }
+        IconButton(onClick = { vm.refreshProjects(); showProjects = true }) {
+            Icon(Icons.Filled.FolderOpen, contentDescription = "My beats")
+        }
+        IconButton(onClick = { vm.resetExport(); showExport = true }) {
+            Icon(Icons.Filled.FileDownload, contentDescription = "Export song")
+        }
+        Box {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                Text("Kit", style = MaterialTheme.typography.labelMedium, color = TbColors.TextDim,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                Kits.all.keys.forEach { kit ->
+                    DropdownMenuItem(
+                        text = { Text(if (kit == project.kit) "✓ $kit" else kit) },
+                        onClick = { vm.setKit(kit); menu = false })
+                }
+                HorizontalDivider()
+                Text("Starter beats (replaces this beat)", style = MaterialTheme.typography.labelMedium,
+                    color = TbColors.TextDim, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                Starters.names.forEachIndexed { i, n ->
+                    DropdownMenuItem(text = { Text(n) }, onClick = { vm.loadStarter(i); menu = false })
+                }
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("Master sound") }, onClick = { showMaster = true; menu = false })
+                DropdownMenuItem(text = { Text("About") }, onClick = { showAbout = true; menu = false })
+            }
+        }
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            // Turned phone: no title bar, the buttons sit in the transport row to save height.
+            if (!landscape) TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = {
                     Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.combinedClickableCompat { vm.refreshProjects(); showProjects = true })
                 },
-                actions = {
-                    IconButton(onClick = vm::undo, enabled = canUndo) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
-                    }
-                    IconButton(onClick = { vm.refreshProjects(); showProjects = true }) {
-                        Icon(Icons.Filled.FolderOpen, contentDescription = "My beats")
-                    }
-                    IconButton(onClick = { vm.resetExport(); showExport = true }) {
-                        Icon(Icons.Filled.FileDownload, contentDescription = "Export song")
-                    }
-                    Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            Text("Kit", style = MaterialTheme.typography.labelMedium, color = TbColors.TextDim,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                            Kits.all.keys.forEach { kit ->
-                                DropdownMenuItem(
-                                    text = { Text(if (kit == project.kit) "✓ $kit" else kit) },
-                                    onClick = { vm.setKit(kit); menu = false })
-                            }
-                            HorizontalDivider()
-                            Text("Starter beats (replaces this beat)", style = MaterialTheme.typography.labelMedium,
-                                color = TbColors.TextDim, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                            Starters.names.forEachIndexed { i, n ->
-                                DropdownMenuItem(text = { Text(n) }, onClick = { vm.loadStarter(i); menu = false })
-                            }
-                            HorizontalDivider()
-                            DropdownMenuItem(text = { Text("Master sound") }, onClick = { showMaster = true; menu = false })
-                            DropdownMenuItem(text = { Text("About") }, onClick = { showAbout = true; menu = false })
-                        }
-                    }
-                }
+                actions = actions
             )
         }
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            TransportBar(
-                playing = playing,
-                tempo = project.tempo,
-                swing = project.swing,
-                numSteps = project.numSteps,
-                meter = meter,
-                onPlay = vm::togglePlay,
-                onTempoClick = { showTempo = true },
-                onSteps = vm::setNumSteps
-            )
-            if (project.numSteps == 32) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    listOf("Steps 1–16", "Steps 17–32").forEachIndexed { i, label ->
-                        SegmentedButton(selected = page == i, onClick = { page = i },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+        BoxWithConstraints(Modifier.padding(pad).fillMaxSize()) {
+            val padWidth = if (landscape) 112.dp else 76.dp
+            val fit = stepsPerPage(project.numSteps, maxWidth - padWidth - 18.dp)
+            if (fit != perPage) perPage = fit
+            Column(Modifier.fillMaxSize()) {
+                TransportBar(
+                    playing = playing,
+                    tempo = project.tempo,
+                    swing = project.swing,
+                    numSteps = project.numSteps,
+                    meter = meter,
+                    compact = landscape,
+                    onPlay = vm::togglePlay,
+                    onTempoClick = { showTempo = true },
+                    onSteps = vm::setNumSteps,
+                    extra = if (landscape) actions else null
+                )
+                if (pageCount > 1) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        for (i in 0 until pageCount) {
+                            SegmentedButton(selected = curPage == i, onClick = { page = i },
+                                shape = SegmentedButtonDefaults.itemShape(i, pageCount)) {
+                                Text("${i * perPage + 1}–${(i + 1) * perPage}")
+                            }
+                        }
                     }
                 }
-            }
-            val visible = minOf(project.numSteps, 16)
-            val offset = page * 16
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-                itemsIndexed(project.rows) { index, row ->
-                    RowLine(
-                        row = row,
-                        index = index,
-                        visible = visible,
-                        offset = offset,
-                        playStep = if (playing) step else -1,
-                        onPreview = { vm.preview(index) },
-                        onOpenSheet = { rowSheet = index },
-                        onFill = { vm.fill(index, it) },
-                        onToggle = { s -> vm.toggleStep(index, s) },
-                        onPaint = { s, on -> vm.paintStep(index, s, on) },
-                        onStepEdit = { s -> stepEdit = index to s },
-                        onPaintStart = vm::markUndoPoint
-                    )
-                }
-                item {
-                    if (project.rows.size < MAX_ROWS) {
-                        TextButton(onClick = { vm.addRow() }, modifier = Modifier.padding(start = 8.dp, top = 4.dp)) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add a sound")
+                val visible = minOf(project.numSteps, perPage)
+                val offset = curPage * perPage
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    // Make the rows fill the height, so every sound fits without scrolling when it can.
+                    val addRoom = if (project.rows.size < MAX_ROWS) 44.dp else 8.dp
+                    val rowHeight = ((maxHeight - addRoom) / project.rows.size.coerceAtLeast(1))
+                        .coerceIn(34.dp, 60.dp)
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 8.dp)) {
+                        itemsIndexed(project.rows) { index, row ->
+                            RowLine(
+                                row = row,
+                                index = index,
+                                visible = visible,
+                                offset = offset,
+                                playStep = if (playing) step else -1,
+                                rowHeight = rowHeight,
+                                padWidth = padWidth,
+                                onPreview = { vm.preview(index) },
+                                onOpenSheet = { rowSheet = index },
+                                onFill = { vm.fill(index, it) },
+                                onToggle = { s -> vm.toggleStep(index, s) },
+                                onPaint = { s, on -> vm.paintStep(index, s, on) },
+                                onStepEdit = { s -> stepEdit = index to s },
+                                onPaintStart = vm::markUndoPoint
+                            )
+                        }
+                        item {
+                            if (project.rows.size < MAX_ROWS) {
+                                TextButton(onClick = { vm.addRow() }, modifier = Modifier.padding(start = 8.dp)) {
+                                    Icon(Icons.Filled.Add, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Add a sound")
+                                }
+                            }
                         }
                     }
                 }
@@ -227,36 +255,41 @@ private fun TransportBar(
     swing: Float,
     numSteps: Int,
     meter: Float,
+    compact: Boolean,
     onPlay: () -> Unit,
     onTempoClick: () -> Unit,
-    onSteps: (Int) -> Unit
+    onSteps: (Int) -> Unit,
+    extra: (@Composable RowScope.() -> Unit)?
 ) {
+    val big = if (compact) 44.dp else 56.dp
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         FilledIconButton(
             onClick = onPlay,
-            modifier = Modifier.size(56.dp),
+            modifier = Modifier.size(big),
             colors = IconButtonDefaults.filledIconButtonColors(
                 containerColor = if (playing) TbColors.Amber else TbColors.Tiberium)
         ) {
             Icon(if (playing) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                contentDescription = if (playing) "Stop" else "Play", modifier = Modifier.size(32.dp))
+                contentDescription = if (playing) "Stop" else "Play", modifier = Modifier.size(big * 0.57f))
         }
         Spacer(Modifier.width(8.dp))
         // Output level
-        Box(Modifier.width(6.dp).height(48.dp).clip(RoundedCornerShape(3.dp)).background(TbColors.StepOff)) {
-            val h = (meter.coerceIn(0f, 1f) * 48).dp
+        val meterH = big - 8.dp
+        Box(Modifier.width(6.dp).height(meterH).clip(RoundedCornerShape(3.dp)).background(TbColors.StepOff)) {
+            val h = meterH * meter.coerceIn(0f, 1f)
             Box(Modifier.align(Alignment.BottomCenter).width(6.dp).height(h)
                 .background(if (meter > 0.88f) TbColors.Amber else TbColors.Tiberium))
         }
         Spacer(Modifier.width(10.dp))
         Column(
             Modifier.clip(RoundedCornerShape(10.dp)).background(TbColors.Surface)
-                .combinedClickableCompat(onTempoClick).padding(horizontal = 12.dp, vertical = 6.dp)
+                .combinedClickableCompat(onTempoClick)
+                .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 6.dp)
         ) {
-            Text("${tempo.roundToInt()} BPM", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text("${tempo.roundToInt()} BPM", fontWeight = FontWeight.Bold, fontSize = if (compact) 16.sp else 18.sp)
             Text("Swing ${(swing * 100).roundToInt()}%", color = TbColors.TextDim, fontSize = 12.sp)
         }
         Spacer(Modifier.weight(1f))
@@ -266,7 +299,18 @@ private fun TransportBar(
                     shape = SegmentedButtonDefaults.itemShape(i, 3), icon = {}) { Text("$n") }
             }
         }
+        if (extra != null) {
+            Spacer(Modifier.width(8.dp))
+            extra()
+        }
     }
+}
+
+/** The most steps that fit on one page: all of them if the cells stay at least 18 dp wide. */
+private fun stepsPerPage(numSteps: Int, stripWidth: Dp): Int {
+    var n = numSteps
+    while (n > 8 && stripWidth / n < 18.dp) n /= 2
+    return n
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -277,6 +321,8 @@ private fun RowLine(
     visible: Int,
     offset: Int,
     playStep: Int,
+    rowHeight: Dp,
+    padWidth: Dp,
     onPreview: () -> Unit,
     onOpenSheet: () -> Unit,
     onFill: (Fill) -> Unit,
@@ -287,33 +333,44 @@ private fun RowLine(
 ) {
     var fillMenu by remember { mutableStateOf(false) }
     val dim = row.mute
+    val compact = rowHeight < 50.dp
+    val iconSize = if (compact) 24.dp else 28.dp
     Row(
-        Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp, vertical = 3.dp),
+        Modifier.fillMaxWidth().height(rowHeight).padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // The pad: tap to hear it, hold to open its settings.
-        Column(
-            Modifier.width(96.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp))
-                .background(if (row.solo) TbColors.TiberiumDim else TbColors.SurfaceHigh)
-                .combinedClickable(onClick = onPreview, onLongClick = onOpenSheet)
-                .padding(start = 8.dp, top = 4.dp)
-        ) {
+        val name: @Composable () -> Unit = {
             Text(row.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold, color = if (dim) TbColors.TextDim else TbColors.Text)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    Icon(Icons.Filled.FormatPaint, contentDescription = "Quick fill",
-                        tint = TbColors.TextDim,
-                        modifier = Modifier.size(28.dp).clip(CircleShape).combinedClickableCompat { fillMenu = true }.padding(4.dp))
-                    DropdownMenu(expanded = fillMenu, onDismissRequest = { fillMenu = false }) {
-                        Fill.entries.forEach { f ->
-                            DropdownMenuItem(text = { Text(f.label) }, onClick = { onFill(f); fillMenu = false })
-                        }
+        }
+        val tools: @Composable () -> Unit = {
+            Box {
+                Icon(Icons.Filled.FormatPaint, contentDescription = "Quick fill",
+                    tint = TbColors.TextDim,
+                    modifier = Modifier.size(iconSize).clip(CircleShape).combinedClickableCompat { fillMenu = true }.padding(4.dp))
+                DropdownMenu(expanded = fillMenu, onDismissRequest = { fillMenu = false }) {
+                    Fill.entries.forEach { f ->
+                        DropdownMenuItem(text = { Text(f.label) }, onClick = { onFill(f); fillMenu = false })
                     }
                 }
-                Icon(Icons.Filled.Tune, contentDescription = "Sound settings", tint = TbColors.TextDim,
-                    modifier = Modifier.size(28.dp).clip(CircleShape).combinedClickableCompat(onOpenSheet).padding(4.dp))
-                if (row.mute) Text("M", color = TbColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Icon(Icons.Filled.Tune, contentDescription = "Sound settings", tint = TbColors.TextDim,
+                modifier = Modifier.size(iconSize).clip(CircleShape).combinedClickableCompat(onOpenSheet).padding(4.dp))
+            if (row.mute) Text("M", color = TbColors.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        val padMod = Modifier.width(padWidth).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+            .background(if (row.solo) TbColors.TiberiumDim else TbColors.SurfaceHigh)
+            .combinedClickable(onClick = onPreview, onLongClick = onOpenSheet)
+        if (compact) {
+            Row(padMod.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { name() }
+                tools()
+            }
+        } else {
+            Column(padMod.padding(start = 8.dp, top = 4.dp)) {
+                name()
+                Row(verticalAlignment = Alignment.CenterVertically) { tools() }
             }
         }
         Spacer(Modifier.width(6.dp))

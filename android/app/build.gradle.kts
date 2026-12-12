@@ -31,6 +31,16 @@ android {
     }
 
     signingConfigs {
+        // Fixed key for test builds, so every new test APK installs over the old one
+        // and keeps your saved beats. Not a secret: a real release key comes from
+        // the TB_KEYSTORE_* settings below when we publish version 1.0.
+        create("test") {
+            storeFile = file("test-signing.p12")
+            storeType = "pkcs12"
+            storePassword = "android"
+            keyAlias = "testkey"
+            keyPassword = "android"
+        }
         if (keystorePath != null) {
             create("release") {
                 storeFile = file(keystorePath)
@@ -45,7 +55,7 @@ android {
         release {
             isMinifyEnabled = false
             signingConfig = if (keystorePath != null) signingConfigs.getByName("release")
-                            else signingConfigs.getByName("debug")
+                            else signingConfigs.getByName("test")
         }
     }
 
