@@ -21,6 +21,8 @@ Engine::Engine(float sampleRate, int maxBlockFrames)
     for (auto& v : voices_) v.voice.setSampleRate(sr_);
     nextSlot_.fill(0);
     scratch_.assign(static_cast<size_t>(maxBlock_), 0.0f);
+    scratchR_.assign(static_cast<size_t>(maxBlock_), 0.0f);
+    for (auto& sy : synths_) sy.prepare(sr_);
     master_.prepare(sr_);
     ownedPattern_ = std::make_unique<Pattern>();
     pattern_.store(ownedPattern_.get(), std::memory_order_release);
@@ -55,8 +57,10 @@ void Engine::setPattern(const Pattern& p) {
     next->numSteps = std::clamp(next->numSteps, 1, kMaxSteps);
     next->tempo = clampf(next->tempo, 40.0f, 300.0f);
     next->swing = clampf(next->swing, 0.0f, 0.75f);
+    next->prepare();   // keyboard note events, built here and not on the audio thread
     {
         std::lock_guard<std::mutex> lock(controlMutex_);
+        next->generation = ++generation_;
         Pattern* old = ownedPattern_.release();
         ownedPattern_ = std::move(next);
         pattern_.store(ownedPattern_.get(), std::memory_order_release);
@@ -120,6 +124,24 @@ void Engine::preview(int row, float velocity) {
     previewRow_.store(row, std::memory_order_release);
 }
 
+void Engine::noteOn(int part, int pitch, float velocity) {
+    if (part < 0 || part >= kMaxKeysParts || pitch < 0 || pitch > 127) return;
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    uint32_t h = liveHead_.load(std::memory_order_relaxed);
+    if (h - liveTail_.load(std::memory_order_acquire) >= kLiveSize) return;  // full: drop
+    live_[h % kLiveSize] = {part, pitch, clampf(velocity, 0.01f, 1.0f), true};
+    liveHead_.store(h + 1, std::memory_order_release);
+}
+
+void Engine::noteOff(int part, int pitch) {
+    if (part < 0 || part >= kMaxKeysParts || pitch < 0 || pitch > 127) return;
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    uint32_t h = liveHead_.load(std::memory_order_relaxed);
+    if (h - liveTail_.load(std::memory_order_acquire) >= kLiveSize) return;
+    live_[h % kLiveSize] = {part, pitch, 0.0f, false};
+    liveHead_.store(h + 1, std::memory_order_release);
+}
+
 // ------------------------------------------------------------------ audio
 
 void Engine::triggerRow(const Pattern& p, int row, float velocity) {
@@ -177,6 +199,83 @@ void Engine::renderVoices(float* left, float* right, int frames) {
     }
 }
 
+void Engine::renderAll(const Pattern* p, float* left, float* right, int frames) {
+    renderVoices(left, right, frames);
+    const int nk = p ? static_cast<int>(p->keys.size()) : 0;
+    for (int i = 0; i < nk; ++i) {
+        const KeysPart& kp = p->keys[i];
+        const float angle = (clampf(kp.pan, -1.0f, 1.0f) + 1.0f) * (kPi / 4.0f);
+        const float vol = kp.volume;
+        const float gl = std::min(vol, std::cos(angle) * vol * 1.41421356f);
+        const float gr = std::min(vol, std::sin(angle) * vol * 1.41421356f);
+        for (int off = 0; off < frames; off += maxBlock_) {
+            const int n = std::min(maxBlock_, frames - off);
+            std::fill(scratch_.begin(), scratch_.begin() + n, 0.0f);
+            std::fill(scratchR_.begin(), scratchR_.begin() + n, 0.0f);
+            synths_[i].render(scratch_.data(), scratchR_.data(), n);
+            for (int j = 0; j < n; ++j) {
+                left[off + j] += scratch_[j] * gl;
+                right[off + j] += scratchR_[j] * gr;
+            }
+        }
+    }
+}
+
+// Keeps each synth pointed at its part, and keeps the note schedule right
+// when the pattern was edited while playing.
+void Engine::syncParts(const Pattern* p, bool playing) {
+    const int nk = p ? static_cast<int>(p->keys.size()) : 0;
+    for (int i = 0; i < kMaxKeysParts; ++i) {
+        PartState& st = parts_[i];
+        if (i >= nk) {
+            if (st.used) { synths_[i].setPatch(nullptr); synths_[i].prepare(sr_); st = PartState{}; }
+            continue;
+        }
+        const KeysPart& kp = p->keys[i];
+        synths_[i].setPatch(&kp.patch);
+        synths_[i].setTempo(p->tempo);
+        st.used = true;
+        if (st.seenGen == p->generation) continue;
+        st.seenGen = p->generation;
+        const double len = kp.lengthSteps;
+        const double now = playing ? stepPhase_ : 0.0;
+        st.cycle = static_cast<int64_t>(std::floor(now / len));
+        const double inPart = now - st.cycle * len;
+        st.idx = 0;
+        // Events before the play position are done; one right at it still plays
+        // (that is every note on step 1 when play starts).
+        while (st.idx < kp.events.size() && kp.events[st.idx].pos < inPart) ++st.idx;
+        if (st.idx >= kp.events.size()) { st.idx = 0; ++st.cycle; }
+        // A held note whose note was removed or moved must stop now.
+        for (int pitch = 0; pitch < 128; ++pitch) {
+            if (!st.held[pitch]) continue;
+            bool covered = false;
+            for (const Note& n : kp.notes)
+                if (n.pitch == pitch && n.start <= inPart && inPart < n.start + n.length) { covered = true; break; }
+            if (!covered) { synths_[i].noteOff(pitch); st.held[pitch] = false; }
+        }
+    }
+}
+
+void Engine::fireKeys(const Pattern& p, double now, bool anySolo) {
+    for (int i = 0; i < static_cast<int>(p.keys.size()); ++i) {
+        const KeysPart& kp = p.keys[i];
+        PartState& st = parts_[i];
+        if (kp.events.empty()) continue;
+        const bool audible = !kp.mute && (!anySolo || kp.solo);
+        while (st.cycle * static_cast<double>(kp.lengthSteps) + kp.events[st.idx].pos <= now) {
+            const KeysPart::Event& e = kp.events[st.idx];
+            if (e.on) {
+                if (audible) { synths_[i].noteOn(e.pitch, e.velocity); st.held[e.pitch] = true; }
+            } else if (st.held[e.pitch]) {
+                synths_[i].noteOff(e.pitch);
+                st.held[e.pitch] = false;
+            }
+            if (++st.idx >= kp.events.size()) { st.idx = 0; ++st.cycle; }
+        }
+    }
+}
+
 void Engine::render(float* left, float* right, int frames) {
     std::fill(left, left + frames, 0.0f);
     std::fill(right, right + frames, 0.0f);
@@ -196,51 +295,94 @@ void Engine::render(float* left, float* right, int frames) {
             v.voice.kill();
     }
 
+    const bool playing = playing_.load(std::memory_order_acquire) && p && p->numSteps > 0;
     if (restart_.exchange(false, std::memory_order_acq_rel)) {
         stepPhase_ = 0.0;
         nextStep_ = 0;
         rng_.seed(kSongSeed);
+        for (int i = 0; i < kMaxKeysParts; ++i) {
+            synths_[i].allNotesOff();
+            parts_[i].seenGen = ~0ull;      // re-schedule from the start
+            parts_[i].held.fill(false);
+        }
+    }
+    if (wasPlaying_ && !playing) {
+        for (int i = 0; i < kMaxKeysParts; ++i) {
+            synths_[i].allNotesOff();
+            parts_[i].held.fill(false);
+            parts_[i].seenGen = ~0ull;
+        }
+    }
+    wasPlaying_ = playing;
+    syncParts(p, playing);
+
+    // Live notes from the on-screen keys.
+    {
+        uint32_t t = liveTail_.load(std::memory_order_relaxed);
+        const uint32_t h = liveHead_.load(std::memory_order_acquire);
+        const int nk = p ? static_cast<int>(p->keys.size()) : 0;
+        for (; t != h; ++t) {
+            const LiveNote& ln = live_[t % kLiveSize];
+            if (ln.part >= nk) continue;
+            if (ln.on) synths_[ln.part].noteOn(ln.pitch, ln.velocity);
+            else if (!parts_[ln.part].held[ln.pitch]) synths_[ln.part].noteOff(ln.pitch);
+        }
+        liveTail_.store(t, std::memory_order_release);
     }
 
     const int pv = previewRow_.exchange(-1, std::memory_order_acq_rel);
     if (pv >= 0 && p) triggerRow(*p, pv, previewVel_.load(std::memory_order_relaxed));
 
-    const bool playing = playing_.load(std::memory_order_acquire) && p && p->numSteps > 0;
     const double inc = playing ? (p->tempo / 60.0 * 4.0) / sr_ : 0.0;  // steps per frame
+    bool anySolo = false;
+    if (p) {
+        for (const Row& r : p->rows) anySolo = anySolo || r.solo;
+        for (const KeysPart& k : p->keys) anySolo = anySolo || k.solo;
+    }
 
     int pos = 0;
     while (pos < frames) {
         int n = frames - pos;
         if (playing) {
-            const double event = static_cast<double>(nextStep_) + swingOffset(nextStep_, p->swing);
+            const double drumEvent = static_cast<double>(nextStep_) + swingOffset(nextStep_, p->swing);
+            double event = drumEvent;
+            for (int i = 0; i < static_cast<int>(p->keys.size()); ++i) {
+                const KeysPart& kp = p->keys[i];
+                if (kp.events.empty()) continue;
+                event = std::min(event, parts_[i].cycle * static_cast<double>(kp.lengthSteps) +
+                                            kp.events[parts_[i].idx].pos);
+            }
             const double until = (event - stepPhase_) / inc;
             const int k = until <= 0.0 ? 0 : (until < n ? static_cast<int>(std::ceil(until)) : n);
             if (k < n) {
                 if (k > 0) {
-                    renderVoices(left + pos, right + pos, k);
+                    renderAll(p, left + pos, right + pos, k);
                     stepPhase_ += k * inc;
                     pos += k;
                 }
-                const int step = static_cast<int>(nextStep_ % p->numSteps);
-                bool anySolo = false;
-                for (const Row& r : p->rows) anySolo = anySolo || r.solo;
-                for (int row = 0; row < static_cast<int>(p->rows.size()); ++row) {
-                    const Row& r = p->rows[row];
-                    const Step& s = r.steps[step];
-                    if (s.velocity <= 0.0f || r.mute || (anySolo && !r.solo)) continue;
-                    if (s.probability < 1.0f && rng_.unipolar() >= s.probability) continue;
-                    triggerRow(*p, row, s.velocity);
+                const double now = stepPhase_ + 1e-6;
+                if (drumEvent <= now) {
+                    const int step = static_cast<int>(nextStep_ % p->numSteps);
+                    for (int row = 0; row < static_cast<int>(p->rows.size()); ++row) {
+                        const Row& r = p->rows[row];
+                        const Step& s = r.steps[step];
+                        if (s.velocity <= 0.0f || r.mute || (anySolo && !r.solo)) continue;
+                        if (s.probability < 1.0f && rng_.unipolar() >= s.probability) continue;
+                        triggerRow(*p, row, s.velocity);
+                    }
+                    currentStep_.store(step, std::memory_order_relaxed);
+                    ++nextStep_;
                 }
-                currentStep_.store(step, std::memory_order_relaxed);
-                ++nextStep_;
+                fireKeys(*p, now, anySolo);
                 continue;
             }
         }
-        renderVoices(left + pos, right + pos, n);
+        renderAll(p, left + pos, right + pos, n);
         if (playing) stepPhase_ += n * inc;
         pos += n;
     }
 
+    position_.store(static_cast<float>(stepPhase_), std::memory_order_relaxed);
     master_.process(left, right, frames);
 
     const float mv = p ? clampf(p->masterVolume, 0.0f, 1.0f) : 1.0f;

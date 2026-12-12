@@ -14,6 +14,7 @@
 #include "tb/drum_voice.h"
 #include "tb/master.h"
 #include "tb/pattern.h"
+#include "tb/synth.h"
 
 namespace tb {
 
@@ -59,11 +60,16 @@ public:
     bool isPlaying() const { return playing_.load(std::memory_order_relaxed); }
     // Preview one row's sound right now (tapping a pad).
     void preview(int row, float velocity = 0.8f);
+    // Play a keyboard part live (the on-screen keys). Safe from any thread.
+    void noteOn(int part, int pitch, float velocity);
+    void noteOff(int part, int pitch);
     // Frees old patterns and samples the audio thread no longer uses.
     void collectGarbage();
 
     // ---- read by the UI for display (lock-free)
     int currentStep() const { return currentStep_.load(std::memory_order_relaxed); }
+    // Play position in steps since play started (for the piano roll playhead).
+    float positionSteps() const { return position_.load(std::memory_order_relaxed); }
     float peakLeft() const { return peakL_.load(std::memory_order_relaxed); }
     float peakRight() const { return peakR_.load(std::memory_order_relaxed); }
     float gainReductionDb() const { return grDb_.load(std::memory_order_relaxed); }
@@ -86,6 +92,9 @@ private:
 
     void triggerRow(const Pattern& p, int row, float velocity);
     void renderVoices(float* left, float* right, int frames);
+    void renderAll(const Pattern* p, float* left, float* right, int frames);
+    void syncParts(const Pattern* p, bool playing);
+    void fireKeys(const Pattern& p, double now, bool anySolo);
     void retire(std::function<void()> deleter);
 
     const float sr_;
@@ -119,8 +128,28 @@ private:
     Rng rng_;
     std::array<VoiceSlot, kNumVoices> voices_{};
     std::array<int, kMaxRows> nextSlot_{};
-    std::vector<float> scratch_;
+    std::vector<float> scratch_, scratchR_;
     MasterChain master_;
+
+    // keyboard parts (audio thread)
+    struct PartState {
+        uint64_t seenGen = ~0ull;
+        size_t idx = 0;
+        int64_t cycle = 0;
+        std::array<bool, 128> held{};
+        bool used = false;
+    };
+    std::array<Synth, kMaxKeysParts> synths_{};
+    std::array<PartState, kMaxKeysParts> parts_{};
+    bool wasPlaying_ = false;
+
+    // live notes from the on-screen keys (control -> audio), single ring
+    struct LiveNote { int part, pitch; float velocity; bool on; };
+    static constexpr uint32_t kLiveSize = 256;
+    std::array<LiveNote, kLiveSize> live_{};
+    std::atomic<uint32_t> liveHead_{0}, liveTail_{0};
+    uint64_t generation_ = 0;   // control side
+    std::atomic<float> position_{0};
 
     // audio -> UI
     std::atomic<int> currentStep_{-1};

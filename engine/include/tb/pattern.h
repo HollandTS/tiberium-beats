@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 #include "tb/drum_voice.h"
+#include "tb/synth.h"
 
 namespace tb {
 
@@ -27,6 +28,34 @@ struct Row {
     std::array<Step, kMaxSteps> steps{};
 };
 
+// One note in a keyboard part. Times are in steps (1 step = a 1/16 note).
+struct Note {
+    float start = 0;      // 0 .. lengthSteps
+    float length = 1;     // start + length <= lengthSteps
+    int pitch = 60;       // MIDI note number, 60 = middle C
+    float velocity = 0.8f;
+};
+
+constexpr int kMaxKeysParts = 8;
+constexpr int kMaxNotesPerPart = 512;
+constexpr int kMaxKeysSteps = 64;   // 4 bars
+
+// A keyboard part: one synth sound and the notes it plays. It loops on its
+// own length, next to the drums.
+struct KeysPart {
+    SynthPatch patch;
+    int lengthSteps = 16;          // 16, 32, 48 or 64
+    float volume = 0.8f;
+    float pan = 0.0f;
+    bool mute = false;
+    bool solo = false;
+    std::vector<Note> notes;
+
+    // Filled by Pattern::prepare(): note on/off events sorted by time.
+    struct Event { float pos; int pitch; float velocity; bool on; };
+    std::vector<Event> events;
+};
+
 // Every step is a 1/16 note. 16 steps = 1 bar of 4/4.
 struct Pattern {
     int numSteps = 16;   // 8, 16 or 32
@@ -34,12 +63,20 @@ struct Pattern {
     float swing = 0.0f;  // 0..0.75
     float masterVolume = 1.0f;
     std::vector<Row> rows;  // up to kMaxRows
+    std::vector<KeysPart> keys;  // up to kMaxKeysParts
+    uint64_t generation = 0;     // set by the engine; changes with every edit
+
+    // Checks the keyboard parts and builds their event lists (swing included).
+    void prepare();
 
     // Flat float encoding shared with the Kotlin side over JNI.
     // Header: [version, numSteps, numRows, tempo, swing, masterVolume]
     // Per row: [soundType, sampleId, volume, pan, tune, decay, tone, drive,
     //           mute, solo, then kMaxSteps x (velocity, probability)]
-    static constexpr int kVersion = 1;
+    // Version 2 adds, after the rows: [numParts, then per part:
+    //   lengthSteps, volume, pan, mute, solo, patchSize, patch..., numNotes,
+    //   numNotes x (start, length, pitch, velocity)]
+    static constexpr int kVersion = 2;
     static constexpr int kHeaderSize = 6;
     static constexpr int kRowSize = 10 + kMaxSteps * 2;
     std::vector<float> encode() const;

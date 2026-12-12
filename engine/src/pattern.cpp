@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tb/pattern.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace tb {
@@ -32,12 +33,64 @@ std::vector<float> Pattern::encode() const {
             d.push_back(s.probability);
         }
     }
+    d.push_back(static_cast<float>(keys.size()));
+    for (const KeysPart& k : keys) {
+        d.push_back(static_cast<float>(k.lengthSteps));
+        d.push_back(k.volume);
+        d.push_back(k.pan);
+        d.push_back(k.mute ? 1.0f : 0.0f);
+        d.push_back(k.solo ? 1.0f : 0.0f);
+        std::vector<float> pe = k.patch.encode();
+        d.push_back(static_cast<float>(pe.size()));
+        d.insert(d.end(), pe.begin(), pe.end());
+        d.push_back(static_cast<float>(k.notes.size()));
+        for (const Note& n : k.notes) {
+            d.push_back(n.start);
+            d.push_back(n.length);
+            d.push_back(static_cast<float>(n.pitch));
+            d.push_back(n.velocity);
+        }
+    }
     return d;
+}
+
+void Pattern::prepare() {
+    if (keys.size() > static_cast<size_t>(kMaxKeysParts)) keys.resize(kMaxKeysParts);
+    for (KeysPart& k : keys) {
+        int len = std::clamp((k.lengthSteps + 15) / 16 * 16, 16, kMaxKeysSteps);
+        k.lengthSteps = len;
+        if (k.notes.size() > static_cast<size_t>(kMaxNotesPerPart)) k.notes.resize(kMaxNotesPerPart);
+        k.events.clear();
+        k.events.reserve(k.notes.size() * 2);
+        for (Note& n : k.notes) {
+            n.pitch = std::clamp(n.pitch, 0, 127);
+            n.velocity = clampf(n.velocity, 0.01f, 1.0f);
+            n.start = clampf(n.start, 0.0f, len - 0.0625f);
+            n.length = clampf(n.length, 0.0625f, len - n.start);
+            // Swing pushes notes that start on an odd 1/16 step, like the drums.
+            auto swung = [&](float t) {
+                float r = std::round(t);
+                if (std::fabs(t - r) < 1e-3f && (static_cast<int>(r) & 1)) return t + 0.5f * swing;
+                return t;
+            };
+            float on = swung(n.start);
+            float off = std::min(swung(n.start + n.length), static_cast<float>(len) - 0.001f);
+            if (off <= on) off = std::min(on + 0.01f, static_cast<float>(len) - 0.0005f);
+            k.events.push_back({on, n.pitch, n.velocity, true});
+            k.events.push_back({off, n.pitch, 0.0f, false});
+        }
+        // Time order; at the same time, note-offs first so a repeated key restarts.
+        std::stable_sort(k.events.begin(), k.events.end(), [](const KeysPart::Event& a, const KeysPart::Event& b) {
+            if (a.pos != b.pos) return a.pos < b.pos;
+            return !a.on && b.on;
+        });
+    }
 }
 
 bool Pattern::decode(const float* data, int size, Pattern& out) {
     if (!data || size < kHeaderSize) return false;
-    if (static_cast<int>(data[0]) != kVersion) return false;
+    const int version = static_cast<int>(data[0]);
+    if (version != 1 && version != 2) return false;
     const int steps = static_cast<int>(data[1]);
     const int nRows = static_cast<int>(data[2]);
     if (steps < 1 || steps > kMaxSteps || nRows < 0 || nRows > kMaxRows) return false;
@@ -70,6 +123,40 @@ bool Pattern::decode(const float* data, int size, Pattern& out) {
             row.steps[s].probability = clampf(p[11 + s * 2], 0.0f, 1.0f);
         }
     }
+    out.keys.clear();
+    if (version >= 2) {
+        const float* end = data + size;
+        auto need = [&](long n) { return end - p >= n; };
+        if (!need(1)) return false;
+        int nParts = static_cast<int>(*p++);
+        if (nParts < 0 || nParts > kMaxKeysParts) return false;
+        for (int k = 0; k < nParts; ++k) {
+            if (!need(6)) return false;
+            KeysPart part;
+            for (int i = 0; i < 6; ++i)
+                if (!std::isfinite(p[i])) return false;
+            part.lengthSteps = static_cast<int>(p[0]);
+            part.volume = clampf(p[1], 0.0f, 1.5f);
+            part.pan = clampf(p[2], -1.0f, 1.0f);
+            part.mute = p[3] > 0.5f;
+            part.solo = p[4] > 0.5f;
+            int psize = static_cast<int>(p[5]);
+            p += 6;
+            if (psize < 0 || !need(psize + 1)) return false;
+            if (!SynthPatch::decode(p, psize, part.patch)) return false;
+            p += psize;
+            int nNotes = static_cast<int>(*p++);
+            if (nNotes < 0 || nNotes > kMaxNotesPerPart || !need(static_cast<long>(nNotes) * 4)) return false;
+            part.notes.resize(nNotes);
+            for (int i = 0; i < nNotes; ++i, p += 4) {
+                for (int j = 0; j < 4; ++j)
+                    if (!std::isfinite(p[j])) return false;
+                part.notes[i] = {p[0], p[1], static_cast<int>(std::lround(p[2])), p[3]};
+            }
+            out.keys.push_back(std::move(part));
+        }
+    }
+    out.prepare();
     return true;
 }
 

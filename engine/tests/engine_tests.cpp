@@ -78,7 +78,7 @@ static void testPatternCodec() {
     p.rows[2].pan = -0.5f;
     p.rows[1].steps[3].probability = 0.25f;
     std::vector<float> enc = p.encode();
-    CHECK(static_cast<int>(enc.size()) == Pattern::kHeaderSize + 4 * Pattern::kRowSize, "size %zu", enc.size());
+    CHECK(static_cast<int>(enc.size()) == Pattern::kHeaderSize + 4 * Pattern::kRowSize + 1, "size %zu", enc.size());
     Pattern q;
     CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), q), "decode failed");
     CHECK(q.rows.size() == p.rows.size(), "rows");
@@ -299,8 +299,132 @@ static void testWav() {
     CHECK(s[0] == 0xFF && s[1] == 0xFF && s[2] == 0x7F, "24-bit clip");
 }
 
+static KeysPart bassPart(const std::vector<Note>& notes, int patchIndex = 0) {
+    KeysPart k;
+    k.patch = factoryPatches()[patchIndex];
+    k.notes = notes;
+    k.lengthSteps = 16;
+    return k;
+}
+
+static void testKeys() {
+    std::printf("keyboard parts\n");
+    const float sr = 48000.0f;
+    // Codec round trip with notes and a sound.
+    {
+        Pattern p = makeStarterPattern(2);
+        p.keys.push_back(bassPart({{0, 2, 36, 0.9f}, {4, 1.5f, 43, 0.7f}, {8, 4, 39, 0.8f}}, 2));
+        p.keys[0].patch[kCutoff] = 0.41f;
+        p.keys[0].patch.mods[5] = {ModSource::Lfo3, kAPos, -0.25f};
+        p.keys.push_back(bassPart({{2, 1, 72, 0.5f}}, 4));
+        p.keys[1].lengthSteps = 32;
+        p.keys[1].mute = true;
+        std::vector<float> enc = p.encode();
+        Pattern d;
+        CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), d), "decode with keys");
+        CHECK(d.keys.size() == 2, "parts %zu", d.keys.size());
+        if (d.keys.size() == 2) {
+            CHECK(d.keys[0].notes.size() == 3 && d.keys[0].notes[1].pitch == 43, "notes kept");
+            CHECK(d.keys[0].patch[kCutoff] == 0.41f, "patch kept");
+            CHECK(d.keys[0].patch.mods[5].source == ModSource::Lfo3, "mod slot kept");
+            CHECK(d.keys[1].lengthSteps == 32 && d.keys[1].mute, "part settings kept");
+            CHECK(d.keys[0].events.size() == 6, "events built %zu", d.keys[0].events.size());
+        }
+        // A cut-off encoding is refused, not read past its end.
+        CHECK(!Pattern::decode(enc.data(), static_cast<int>(enc.size()) - 3, d), "truncated refused");
+        // Old version 1 data still loads.
+        std::vector<float> v1 = makeStarterPattern(0).encode();
+        v1[0] = 1; v1.pop_back();
+        CHECK(Pattern::decode(v1.data(), static_cast<int>(v1.size()), d) && d.keys.empty(), "v1 loads");
+    }
+    // A note starts exactly on its step, at any block size.
+    for (int block : {64, 333, 1024}) {
+        Engine e(sr, 1024);
+        MasterSettings m; m.glueAmount = 0.0f; m.airDb = 0.0f;
+        e.setMaster(m);
+        Pattern p; p.tempo = 120.0f;
+        SynthPatch init;               // plain saw, 5 ms attack
+        init[kE1A] = 0.0f;
+        KeysPart k; k.patch = init; k.notes = {{0, 1, 55, 1.0f}, {4, 2, 60, 1.0f}, {12, 1, 64, 1.0f}};
+        p.keys.push_back(k);
+        e.setPattern(p);
+        e.play();
+        std::vector<float> x = renderMono(e, static_cast<long>(sr * 2.0), block);
+        auto on = onsets(x, 0.002f, 3000);
+        const int lat = [&] { MasterChain mc; mc.prepare(sr); return mc.latencyFrames(); }();
+        CHECK(on.size() >= 3, "found %zu note onsets", on.size());
+        // The note on step 1 plays the moment play starts.
+        if (!on.empty()) {
+            CHECK(on[0] >= lat && on[0] - lat <= 8, "block %d note on step 1 at %ld", block, on[0]);
+            on.erase(on.begin());
+        }
+        // A synth note fades in over 0.5 ms and goes through the filter, so the
+        // level crosses the threshold a few samples after the note starts.
+        if (on.size() >= 2) {
+            CHECK(on[0] >= 4 * 6000 + lat && on[0] - (4 * 6000 + lat) <= 8, "block %d first note at %ld (lat %d)", block, on[0], lat);
+            CHECK(on[1] >= 12 * 6000 + lat && on[1] - (12 * 6000 + lat) <= 8, "block %d second note at %ld", block, on[1]);
+        }
+    }
+    // Removing a note while it plays stops it; stop releases everything.
+    {
+        Engine e(sr, 512);
+        Pattern p; p.tempo = 120.0f;
+        SynthPatch pad; pad[kE1R] = 0.05f;
+        KeysPart k; k.patch = pad; k.notes = {{0, 16, 48, 1.0f}};
+        p.keys.push_back(k);
+        e.setPattern(p);
+        e.play();
+        renderMono(e, 12000, 256);
+        p.keys[0].notes.clear();
+        e.setPattern(p);
+        std::vector<float> x = renderMono(e, 24000, 256);
+        float tail = 0;
+        for (size_t i = 12000; i < x.size(); ++i) tail = std::max(tail, std::abs(x[i]));
+        CHECK(tail < 1e-3f, "removed note fades out (%.5f)", tail);
+
+        p.keys[0].notes = {{0, 16, 48, 1.0f}};
+        e.setPattern(p);
+        e.play();
+        renderMono(e, 12000, 256);
+        e.stop();
+        x = renderMono(e, 24000, 256);
+        tail = 0;
+        for (size_t i = 12000; i < x.size(); ++i) tail = std::max(tail, std::abs(x[i]));
+        CHECK(tail < 1e-3f, "stop releases notes (%.5f)", tail);
+    }
+    // The on-screen keys play even when stopped.
+    {
+        Engine e(sr, 512);
+        Pattern p;
+        p.keys.push_back(KeysPart{});
+        e.setPattern(p);
+        e.noteOn(0, 60, 0.9f);
+        std::vector<float> x = renderMono(e, 9600, 256);
+        float peak = 0;
+        for (float v : x) peak = std::max(peak, std::abs(v));
+        CHECK(peak > 0.01f, "live note sounds (%.4f)", peak);
+        e.noteOff(0, 60);
+        x = renderMono(e, 48000, 256);
+        peak = 0;
+        for (size_t i = 24000; i < x.size(); ++i) peak = std::max(peak, std::abs(x[i]));
+        CHECK(peak < 1e-3f, "live note ends (%.5f)", peak);
+    }
+    // Export with drums and keys hits the loudness target.
+    {
+        Pattern p = makeStarterPattern(2);
+        p.keys.push_back(bassPart({{0, 3, 36, 0.9f}, {6, 2, 36, 0.8f}, {10, 3, 39, 0.9f}}, 2));
+        p.keys.push_back(bassPart({{0, 16, 60, 0.6f}, {0, 16, 63, 0.6f}, {0, 16, 67, 0.6f}}, 1));
+        ExportOptions opt; opt.bars = 4;
+        ExportResult r = renderSong(p, noSamples(), opt);
+        CHECK(allFinite(r.left) && allFinite(r.right), "export finite");
+        CHECK(std::abs(r.loudness.integratedLufs + 14.0) < 0.5, "keys export %.2f LUFS", r.loudness.integratedLufs);
+        CHECK(r.loudness.truePeakDb <= -0.95, "keys export true peak %.2f", r.loudness.truePeakDb);
+    }
+}
+
 int main() {
     testPatternCodec();
+    testKeys();
     testFills();
     testWav();
     testTiming();

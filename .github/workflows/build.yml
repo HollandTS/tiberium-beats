@@ -17,11 +17,14 @@ jobs:
           cmake -S engine -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j4
       - name: Run tests
-        run: build/tb_tests
+        run: |
+          build/tb_tests
+          build/tb_synth_tests
       - name: Render demo beats
         run: |
           mkdir -p demo
           build/tb_render_demo demo 8
+          build/tb_render_synth_demo demo
       - uses: actions/upload-artifact@v4
         with:
           name: demo-beats
