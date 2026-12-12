@@ -1,0 +1,16 @@
+# Build output
+build/
+.gradle/
+.cxx/
+.externalNativeBuild/
+local.properties
+*.apk
+*.aab
+# Signing keys never go in the repo
+*.jks
+*.keystore
+keystore.properties
+# IDE
+.idea/
+*.iml
+.DS_Store

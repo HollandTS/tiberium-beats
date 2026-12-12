@@ -1,0 +1,125 @@
+// Tiberium Beats - project data (what gets saved) and the engine encoding.
+// SPDX-License-Identifier: GPL-3.0-or-later
+package app.tiberiumbeats.model
+
+import kotlinx.serialization.Serializable
+
+const val MAX_STEPS = 32
+const val MAX_ROWS = 16
+
+enum class SoundType(val label: String) {
+    Kick("Kick"),
+    Snare("Snare"),
+    Clap("Clap"),
+    ClosedHat("Closed hat"),
+    OpenHat("Open hat"),
+    LowTom("Low tom"),
+    HighTom("High tom"),
+    Perc("Perc"),
+    Sample("Sample");
+}
+
+@Serializable
+data class StepState(
+    val v: Float = 0f,   // velocity, 0 = off
+    val p: Float = 1f    // probability
+)
+
+@Serializable
+data class RowState(
+    val name: String,
+    val sound: Int,
+    val sampleFile: String? = null,  // file name inside the project's audio folder
+    val volume: Float = 0.8f,
+    val pan: Float = 0f,
+    val tune: Float = 0f,
+    val decay: Float = 0.5f,
+    val tone: Float = 0.5f,
+    val drive: Float = 0f,
+    val mute: Boolean = false,
+    val solo: Boolean = false,
+    val steps: List<StepState> = List(MAX_STEPS) { StepState() }
+) {
+    val soundType: SoundType get() = SoundType.entries.getOrElse(sound) { SoundType.Kick }
+    fun step(i: Int): StepState = steps.getOrElse(i) { StepState() }
+    fun withStep(i: Int, s: StepState): RowState {
+        val list = steps.toMutableList()
+        while (list.size < MAX_STEPS) list.add(StepState())
+        list[i] = s
+        return copy(steps = list)
+    }
+}
+
+@Serializable
+data class ProjectState(
+    val version: Int = 1,
+    val name: String = "My beat",
+    val numSteps: Int = 16,
+    val tempo: Float = 120f,
+    val swing: Float = 0f,
+    val masterVolume: Float = 1f,
+    val kit: String = Kits.DEFAULT,
+    val rows: List<RowState> = emptyList(),
+    val exportBars: Int = 8,
+    val glue: Float = 0.5f,
+    val punch: Float = 0.5f,
+    val air: Float = 1f,
+    val monoBass: Boolean = true
+) {
+    /** Flat encoding read by the C++ engine (see Pattern::decode). */
+    fun encode(): FloatArray {
+        val header = 6
+        val rowSize = 10 + MAX_STEPS * 2
+        val out = FloatArray(header + rows.size * rowSize)
+        out[0] = 1f
+        out[1] = numSteps.toFloat()
+        out[2] = rows.size.toFloat()
+        out[3] = tempo
+        out[4] = swing
+        out[5] = masterVolume
+        rows.forEachIndexed { i, r ->
+            val b = header + i * rowSize
+            out[b] = r.sound.toFloat()
+            out[b + 1] = if (r.soundType == SoundType.Sample && r.sampleFile != null) i.toFloat() else -1f
+            out[b + 2] = r.volume
+            out[b + 3] = r.pan
+            out[b + 4] = r.tune
+            out[b + 5] = r.decay
+            out[b + 6] = r.tone
+            out[b + 7] = r.drive
+            out[b + 8] = if (r.mute) 1f else 0f
+            out[b + 9] = if (r.solo) 1f else 0f
+            for (s in 0 until MAX_STEPS) {
+                val st = r.step(s)
+                out[b + 10 + s * 2] = st.v
+                out[b + 11 + s * 2] = st.p
+            }
+        }
+        return out
+    }
+
+    fun secondsForBars(bars: Int): Float = bars * 16f / (tempo / 60f * 4f)
+}
+
+enum class Fill(val label: String) {
+    Every1("All"), Every2("Every 2"), Every4("Every 4"), Every8("Every 8"),
+    Offbeats("Off-beats"), Invert("Invert"), Clear("Clear")
+}
+
+fun RowState.filled(numSteps: Int, fill: Fill, velocity: Float = 0.8f): RowState {
+    var r = this
+    for (s in 0 until numSteps) {
+        val cur = r.step(s)
+        val on = when (fill) {
+            Fill.Every1 -> true
+            Fill.Every2 -> s % 2 == 0
+            Fill.Every4 -> s % 4 == 0
+            Fill.Every8 -> s % 8 == 0
+            Fill.Offbeats -> s % 4 == 2
+            Fill.Clear -> false
+            Fill.Invert -> cur.v <= 0f
+        }
+        r = r.withStep(s, if (on) StepState(if (fill == Fill.Invert || cur.v <= 0f) velocity else cur.v, 1f) else StepState(0f, 1f))
+    }
+    return r
+}
