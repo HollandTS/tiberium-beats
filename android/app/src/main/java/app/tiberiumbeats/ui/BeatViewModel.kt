@@ -17,6 +17,13 @@ import app.tiberiumbeats.audio.SampleDecoder
 import app.tiberiumbeats.data.ProjectInfo
 import app.tiberiumbeats.data.ProjectStore
 import app.tiberiumbeats.model.Fill
+import app.tiberiumbeats.model.KeysPartState
+import app.tiberiumbeats.model.MAX_KEYS_PARTS
+import app.tiberiumbeats.model.MAX_NOTES
+import app.tiberiumbeats.model.ModState
+import app.tiberiumbeats.model.NoteState
+import app.tiberiumbeats.model.Scale
+import app.tiberiumbeats.model.SynthInfo
 import app.tiberiumbeats.model.Kits
 import app.tiberiumbeats.model.MAX_ROWS
 import app.tiberiumbeats.model.ProjectState
@@ -55,6 +62,13 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _step = MutableStateFlow(-1)
     val currentStep: StateFlow<Int> = _step.asStateFlow()
+
+    // Play position in 1/16 steps (with fractions), -1 when stopped.
+    private val _position = MutableStateFlow(-1f)
+    val position: StateFlow<Float> = _position.asStateFlow()
+
+    private val _recording = MutableStateFlow(false)
+    val recording: StateFlow<Boolean> = _recording.asStateFlow()
 
     private val _meter = MutableStateFlow(0f)
     val meter: StateFlow<Float> = _meter.asStateFlow()
@@ -102,6 +116,8 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onAppHidden() {
+        allKeysUp()
+        stopRecording()
         if (_playing.value) togglePlay()
         NativeEngine.nativeStop()
         saveNow()
@@ -112,6 +128,9 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
             NativeEngine.nativeStopPlayback()
             _playing.value = false
             _step.value = -1
+            _position.value = -1f
+            _recording.value = false
+            recordStarts.clear()
             pollJob?.cancel()
             _meter.value = 0f
         } else {
@@ -127,6 +146,7 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
             val m = FloatArray(3)
             while (isActive) {
                 _step.value = NativeEngine.nativeCurrentStep()
+                _position.value = NativeEngine.nativePosition()
                 NativeEngine.nativeMeter(m)
                 _meter.value = maxOf(m[0], m[1])
                 delay(16)
@@ -231,6 +251,168 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
         edit(false) { it.copy(glue = glue, punch = punch, air = air, monoBass = monoBass) }
     fun rename(name: String) = edit(false) { it.copy(name = name.take(40).ifBlank { "My beat" }) }
     fun setExportBars(bars: Int) = edit(false) { it.copy(exportBars = bars) }
+
+
+    // ------------------------------------------------------------ keyboard parts
+
+    private fun editPart(part: Int, keepUndo: Boolean = true, change: (KeysPartState) -> KeysPartState) = edit(keepUndo) { p ->
+        if (part !in p.keys.indices) p
+        else p.copy(keys = p.keys.toMutableList().also { it[part] = change(it[part]) })
+    }
+
+    /** Adds a keyboard part with a factory sound. Returns its index, or -1 if there is no room. */
+    fun addKeysPart(sound: Int): Int {
+        val p = _project.value
+        if (p.keys.size >= MAX_KEYS_PARTS) return -1
+        val patch = SynthInfo.factory(sound)
+        edit { it.copy(keys = it.keys + KeysPartState(name = patch.name, patch = patch)) }
+        return _project.value.keys.size - 1
+    }
+
+    fun removeKeysPart(part: Int) {
+        allKeysUp(part)
+        edit { p -> if (part !in p.keys.indices) p else p.copy(keys = p.keys.toMutableList().also { it.removeAt(part) }) }
+    }
+
+    fun duplicateKeysPart(part: Int) = edit { p ->
+        if (part !in p.keys.indices || p.keys.size >= MAX_KEYS_PARTS) p
+        else p.copy(keys = p.keys.toMutableList().also { it.add(part + 1, it[part].copy(name = it[part].name + " 2")) })
+    }
+
+    fun renameKeysPart(part: Int, name: String) = editPart(part, false) { it.copy(name = name.take(24).ifBlank { it.name }) }
+
+    /** Loads a factory sound into the part. Keeps the notes. */
+    fun setPartSound(part: Int, sound: Int) = editPart(part) { k ->
+        val patch = SynthInfo.factory(sound)
+        k.copy(patch = patch, name = if (k.name == k.patch.name) patch.name else k.name)
+    }
+
+    fun setParam(part: Int, id: String, value: Float, keepUndo: Boolean = false) =
+        editPart(part, keepUndo) { it.copy(patch = it.patch.with(id, value)) }
+
+    fun setMods(part: Int, mods: List<ModState>) = editPart(part) { it.copy(patch = it.patch.copy(mods = mods)) }
+
+    /** Slider moves on a modulation amount skip undo. The index counts only the used slots. */
+    fun setModAmount(part: Int, index: Int, amount: Float) = editPart(part, false) { k ->
+        val m = k.patch.mods.filter { it.source > 0 }.toMutableList()
+        if (index in m.indices) m[index] = m[index].copy(amount = amount.coerceIn(-1f, 1f))
+        k.copy(patch = k.patch.copy(mods = m))
+    }
+
+    fun setPartLength(part: Int, steps: Int) = editPart(part) { k ->
+        val len = steps.coerceIn(16, 64)
+        // Making it longer repeats the notes, like the drum steps do.
+        val notes = if (len > k.lengthSteps && k.notes.isNotEmpty()) {
+            val out = k.notes.toMutableList()
+            var start = k.lengthSteps
+            while (start < len) {
+                k.notes.forEach { n -> if (n.s + start < len) out.add(n.copy(s = n.s + start)) }
+                start += k.lengthSteps
+            }
+            out.take(MAX_NOTES)
+        } else k.notes.filter { it.s < len }.map { if (it.s + it.l > len) it.copy(l = len - it.s) else it }
+        k.copy(lengthSteps = len, notes = notes)
+    }
+
+    fun setPartMix(part: Int, volume: Float, pan: Float, keepUndo: Boolean = false) =
+        editPart(part, keepUndo) { it.copy(volume = volume.coerceIn(0f, 1.5f), pan = pan.coerceIn(-1f, 1f)) }
+
+    fun togglePartMute(part: Int) = editPart(part) { it.copy(mute = !it.mute) }
+    fun togglePartSolo(part: Int) = editPart(part) { it.copy(solo = !it.solo) }
+
+    fun addNote(part: Int, note: NoteState) = editPart(part) { k ->
+        if (k.notes.size >= MAX_NOTES) k
+        else k.copy(notes = k.notes.filterNot { it.p == note.p && kotlin.math.abs(it.s - note.s) < 0.01f } + clampNote(note, k.lengthSteps))
+    }
+
+    fun removeNote(part: Int, index: Int) = editPart(part) { k ->
+        if (index !in k.notes.indices) k else k.copy(notes = k.notes.toMutableList().also { it.removeAt(index) })
+    }
+
+    /** For dragging: no undo entry per move. Call markUndoPoint() when the drag starts. */
+    fun updateNote(part: Int, index: Int, note: NoteState) = editPart(part, false) { k ->
+        if (index !in k.notes.indices) k
+        else k.copy(notes = k.notes.toMutableList().also { it[index] = clampNote(note, k.lengthSteps) })
+    }
+
+    private fun clampNote(n: NoteState, len: Int): NoteState {
+        val s = n.s.coerceIn(0f, len - 0.0625f)
+        return n.copy(s = s, l = n.l.coerceIn(0.0625f, len - s), p = n.p.coerceIn(0, 127), v = n.v.coerceIn(0.05f, 1f))
+    }
+
+    /** Moves note starts to the nearest grid line. grid is in steps (1 = 1/16). */
+    fun quantizePart(part: Int, grid: Float) = editPart(part) { k ->
+        k.copy(notes = k.notes.map { n ->
+            val s = (kotlin.math.round(n.s / grid) * grid).coerceIn(0f, k.lengthSteps - grid)
+            clampNote(n.copy(s = s, l = maxOf(grid, kotlin.math.round(n.l / grid) * grid)), k.lengthSteps)
+        }.distinctBy { it.p to it.s })
+    }
+
+    fun clearPart(part: Int) = editPart(part) { it.copy(notes = emptyList()) }
+
+    fun transposePart(part: Int, semis: Int) = editPart(part) { k ->
+        k.copy(notes = k.notes.map { it.copy(p = (it.p + semis).coerceIn(0, 127)) })
+    }
+
+    fun setScale(root: Int, scale: Scale) = edit { it.copy(scaleRoot = ((root % 12) + 12) % 12, scale = scale.name) }
+
+    // ------------------------------------------------------------ playing the keys
+
+    private val downKeys = HashSet<Long>()
+    private val recordStarts = HashMap<Long, Pair<Float, Float>>()   // key -> (start step, velocity)
+    private fun keyOf(part: Int, pitch: Int) = part.toLong() * 1000 + pitch
+
+    fun keyDown(part: Int, pitch: Int, velocity: Float = 0.8f) {
+        if (part !in _project.value.keys.indices || pitch !in 0..127) return
+        val k = keyOf(part, pitch)
+        if (!downKeys.add(k)) return
+        NativeEngine.nativeNoteOn(part, pitch, velocity.coerceIn(0.05f, 1f))
+        if (_recording.value && _playing.value) {
+            val len = _project.value.keys[part].lengthSteps
+            val pos = NativeEngine.nativePosition()
+            if (pos >= 0f) recordStarts[k] = (pos % len) to velocity
+        }
+    }
+
+    fun keyUp(part: Int, pitch: Int) {
+        val k = keyOf(part, pitch)
+        if (!downKeys.remove(k)) return
+        NativeEngine.nativeNoteOff(part, pitch)
+        val start = recordStarts.remove(k) ?: return
+        val keys = _project.value.keys
+        if (part !in keys.indices) return
+        val len = keys[part].lengthSteps
+        val pos = NativeEngine.nativePosition()
+        var length = (pos % len) - start.first
+        if (length <= 0f) length += len
+        // Snap the start to the nearest 1/16 so it lands on the beat.
+        var s = kotlin.math.round(start.first)
+        if (s >= len) s -= len
+        val l = maxOf(0.5f, kotlin.math.round(length * 2f) / 2f)
+        addNote(part, NoteState(s, l, pitch, start.second))
+    }
+
+    fun allKeysUp(part: Int? = null) {
+        val list = downKeys.toList()
+        for (k in list) {
+            val pt = (k / 1000).toInt()
+            if (part == null || pt == part) keyUp(pt, (k % 1000).toInt())
+        }
+    }
+
+    /** Plays a note without recording it (for the piano roll and the sound designer). */
+    fun previewNote(part: Int, pitch: Int, on: Boolean, velocity: Float = 0.8f) {
+        if (part !in _project.value.keys.indices || pitch !in 0..127) return
+        if (on) NativeEngine.nativeNoteOn(part, pitch, velocity) else NativeEngine.nativeNoteOff(part, pitch)
+    }
+
+    fun toggleRecord() {
+        _recording.value = !_recording.value
+        // Recording starts playback, so you can play along right away.
+        if (_recording.value && !_playing.value) togglePlay()
+    }
+
+    fun stopRecording() { _recording.value = false; recordStarts.clear() }
 
     // ------------------------------------------------------------ samples
 

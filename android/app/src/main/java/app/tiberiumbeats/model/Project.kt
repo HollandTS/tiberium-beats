@@ -64,14 +64,38 @@ data class ProjectState(
     val glue: Float = 0.5f,
     val punch: Float = 0.5f,
     val air: Float = 1f,
-    val monoBass: Boolean = true
+    val monoBass: Boolean = true,
+    val keys: List<KeysPartState> = emptyList(),
+    val scaleRoot: Int = 9,           // 0 = C ... 9 = A
+    val scale: String = "Minor"
 ) {
+    val scaleKind: Scale get() = Scale.entries.firstOrNull { it.name == scale } ?: Scale.Minor
+
     /** Flat encoding read by the C++ engine (see Pattern::decode). */
     fun encode(): FloatArray {
         val header = 6
         val rowSize = 10 + MAX_STEPS * 2
-        val out = FloatArray(header + rows.size * rowSize)
-        out[0] = 1f
+        val parts = keys.take(MAX_KEYS_PARTS).map { k ->
+            val patch = k.patch.encode()
+            val notes = k.notes.take(MAX_NOTES)
+            val a = FloatArray(6 + patch.size + 1 + notes.size * 4)
+            a[0] = k.lengthSteps.toFloat()
+            a[1] = k.volume
+            a[2] = k.pan
+            a[3] = if (k.mute) 1f else 0f
+            a[4] = if (k.solo) 1f else 0f
+            a[5] = patch.size.toFloat()
+            patch.copyInto(a, 6)
+            var o = 6 + patch.size
+            a[o++] = notes.size.toFloat()
+            for (n in notes) {
+                a[o++] = n.s; a[o++] = n.l; a[o++] = n.p.toFloat(); a[o++] = n.v
+            }
+            a
+        }
+        val drumSize = header + rows.size * rowSize
+        val out = FloatArray(drumSize + 1 + parts.sumOf { it.size })
+        out[0] = 2f
         out[1] = numSteps.toFloat()
         out[2] = rows.size.toFloat()
         out[3] = tempo
@@ -95,6 +119,9 @@ data class ProjectState(
                 out[b + 11 + s * 2] = st.p
             }
         }
+        var o = drumSize
+        out[o++] = parts.size.toFloat()
+        for (a in parts) { a.copyInto(out, o); o += a.size }
         return out
     }
 

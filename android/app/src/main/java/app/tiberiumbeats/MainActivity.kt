@@ -8,7 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import app.tiberiumbeats.ui.BeatViewModel
-import app.tiberiumbeats.ui.SequencerScreen
+import app.tiberiumbeats.ui.AppRoot
 import app.tiberiumbeats.ui.TiberiumTheme
 
 class MainActivity : ComponentActivity() {
@@ -19,7 +19,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             TiberiumTheme {
-                SequencerScreen(vm)
+                AppRoot(vm)
             }
         }
     }

@@ -8,6 +8,8 @@
 
 #include "audio_stream.h"
 #include "tb/engine.h"
+#include "tb/synth.h"
+#include "tb/wavetable.h"
 #include "tb/wav_writer.h"
 
 namespace {
@@ -129,4 +131,77 @@ TB_JNI(jfloatArray, nativeExport)(JNIEnv* env, jobject, jfloatArray patternData,
     jfloatArray result = env->NewFloatArray(3);
     env->SetFloatArrayRegion(result, 0, 3, out);
     return result;
+}
+
+// ------------------------------------------------------------------ keyboard parts and synth
+
+TB_JNI(void, nativeNoteOn)(JNIEnv*, jobject, jint part, jint pitch, jfloat velocity) {
+    host().engine()->noteOn(part, pitch, velocity);
+}
+
+TB_JNI(void, nativeNoteOff)(JNIEnv*, jobject, jint part, jint pitch) { host().engine()->noteOff(part, pitch); }
+
+TB_JNI(jfloat, nativePosition)(JNIEnv*, jobject) { return host().engine()->positionSteps(); }
+
+// Per knob: min, max, default, skew, kind, modulatable (6 floats each).
+TB_JNI(jfloatArray, nativeParamTable)(JNIEnv* env, jobject) {
+    std::vector<float> v;
+    v.reserve(tb::kNumSynthParams * 6);
+    for (int p = 0; p < tb::kNumSynthParams; ++p) {
+        const tb::ParamInfo& i = tb::paramInfo(p);
+        v.push_back(i.min);
+        v.push_back(i.max);
+        v.push_back(i.def);
+        v.push_back(i.skew);
+        v.push_back(static_cast<float>(static_cast<int>(i.kind)));
+        v.push_back(i.modulatable ? 1.0f : 0.0f);
+    }
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(v.size()));
+    env->SetFloatArrayRegion(out, 0, static_cast<jsize>(v.size()), v.data());
+    return out;
+}
+
+// 0 = knob ids, 1 = knob names, 2 = modulation sources, 3 = wavetable names, 4 = factory sound names.
+TB_JNI(jobjectArray, nativeSynthStrings)(JNIEnv* env, jobject, jint which) {
+    std::vector<std::string> s;
+    switch (which) {
+        case 0: for (int p = 0; p < tb::kNumSynthParams; ++p) s.emplace_back(tb::paramInfo(p).id); break;
+        case 1: for (int p = 0; p < tb::kNumSynthParams; ++p) s.emplace_back(tb::paramInfo(p).name); break;
+        case 2:
+            for (int m = 0; m < static_cast<int>(tb::ModSource::Count); ++m)
+                s.emplace_back(tb::modSourceName(static_cast<tb::ModSource>(m)));
+            break;
+        case 3: for (int t = 0; t < tb::kNumBuiltinTables; ++t) s.emplace_back(tb::builtinTableName(t)); break;
+        case 4: for (const auto& p : tb::factoryPatches()) s.push_back(p.name); break;
+        default: break;
+    }
+    jclass str = env->FindClass("java/lang/String");
+    jobjectArray out = env->NewObjectArray(static_cast<jsize>(s.size()), str, nullptr);
+    for (size_t i = 0; i < s.size(); ++i) {
+        jstring js = env->NewStringUTF(s[i].c_str());
+        env->SetObjectArrayElement(out, static_cast<jsize>(i), js);
+        env->DeleteLocalRef(js);
+    }
+    return out;
+}
+
+TB_JNI(jfloatArray, nativeFactoryPatch)(JNIEnv* env, jobject, jint index) {
+    static const std::vector<tb::SynthPatch> patches = tb::factoryPatches();
+    if (index < 0 || index >= static_cast<jint>(patches.size())) return nullptr;
+    std::vector<float> v = patches[static_cast<size_t>(index)].encode();
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(v.size()));
+    env->SetFloatArrayRegion(out, 0, static_cast<jsize>(v.size()), v.data());
+    return out;
+}
+
+// One cycle of a wavetable at a position, for drawing its shape.
+TB_JNI(jfloatArray, nativeTableShape)(JNIEnv* env, jobject, jint table, jfloat pos, jint points) {
+    const auto& tables = tb::builtinTables();
+    if (table < 0 || table >= static_cast<jint>(tables.size()) || points < 2 || points > 4096) return nullptr;
+    std::vector<float> v(static_cast<size_t>(points));
+    for (int i = 0; i < points; ++i)
+        v[static_cast<size_t>(i)] = tables[static_cast<size_t>(table)]->sample(0, pos, static_cast<double>(i) / points);
+    jfloatArray out = env->NewFloatArray(points);
+    env->SetFloatArrayRegion(out, 0, points, v.data());
+    return out;
 }

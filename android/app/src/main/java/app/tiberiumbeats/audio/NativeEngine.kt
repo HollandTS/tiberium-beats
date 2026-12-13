@@ -34,4 +34,13 @@ object NativeEngine {
         path: String,
         progress: ExportProgress?
     ): FloatArray?
+
+    // Keyboard parts and the synth
+    external fun nativeNoteOn(part: Int, pitch: Int, velocity: Float)
+    external fun nativeNoteOff(part: Int, pitch: Int)
+    external fun nativePosition(): Float
+    external fun nativeParamTable(): FloatArray
+    external fun nativeSynthStrings(which: Int): Array<String>
+    external fun nativeFactoryPatch(index: Int): FloatArray?
+    external fun nativeTableShape(table: Int, pos: Float, points: Int): FloatArray?
 }

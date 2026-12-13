@@ -1,0 +1,44 @@
+// Tiberium Beats - which screen is showing: the loop (drums), a keyboard part, or its sound.
+// SPDX-License-Identifier: GPL-3.0-or-later
+package app.tiberiumbeats.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+
+sealed interface Screen {
+    data object Loop : Screen
+    data class Keys(val part: Int) : Screen
+    data class Sound(val part: Int) : Screen
+}
+
+@Composable
+fun AppRoot(vm: BeatViewModel) {
+    var screen by remember { mutableStateOf<Screen>(Screen.Loop) }
+    val project by vm.project.collectAsState()
+    val part = when (val s = screen) {
+        is Screen.Keys -> s.part
+        is Screen.Sound -> s.part
+        Screen.Loop -> -1
+    }
+    // A part that was deleted (or undone away): go back to the loop.
+    LaunchedEffect(part, project.keys.size) {
+        if (part >= 0 && part >= project.keys.size) screen = Screen.Loop
+    }
+    BackHandler(enabled = screen != Screen.Loop) {
+        screen = when (val s = screen) {
+            is Screen.Sound -> Screen.Keys(s.part)
+            else -> Screen.Loop
+        }
+    }
+    when (val s = screen) {
+        Screen.Loop -> SequencerScreen(vm, onOpenPart = { screen = Screen.Keys(it) })
+        is Screen.Keys -> KeysScreen(vm, s.part, onBack = { screen = Screen.Loop }, onSound = { screen = Screen.Sound(s.part) })
+        is Screen.Sound -> SoundScreen(vm, s.part, onBack = { screen = Screen.Keys(s.part) })
+    }
+}

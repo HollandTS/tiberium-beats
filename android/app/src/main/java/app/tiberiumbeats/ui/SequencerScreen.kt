@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -33,10 +36,14 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatPaint
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -77,7 +84,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tiberiumbeats.model.Fill
 import app.tiberiumbeats.model.Kits
+import app.tiberiumbeats.model.MAX_KEYS_PARTS
 import app.tiberiumbeats.model.MAX_ROWS
+import app.tiberiumbeats.model.SynthInfo
 import app.tiberiumbeats.model.RowState
 import app.tiberiumbeats.model.Starters
 import android.content.res.Configuration
@@ -85,7 +94,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SequencerScreen(vm: BeatViewModel) {
+fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit) {
     val project by vm.project.collectAsState()
     val playing by vm.playing.collectAsState()
     val step by vm.currentStep.collectAsState()
@@ -102,6 +111,7 @@ fun SequencerScreen(vm: BeatViewModel) {
     var showAbout by remember { mutableStateOf(false) }
     var showTempo by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var showAddPart by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(message) {
@@ -181,6 +191,13 @@ fun SequencerScreen(vm: BeatViewModel) {
                     onSteps = vm::setNumSteps,
                     extra = if (landscape) actions else null
                 )
+                PartsStrip(
+                    names = project.keys.map { it.name },
+                    muted = project.keys.map { it.mute },
+                    canAdd = project.keys.size < MAX_KEYS_PARTS,
+                    onOpen = onOpenPart,
+                    onAdd = { showAddPart = true }
+                )
                 if (pageCount > 1) {
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                         for (i in 0 until pageCount) {
@@ -246,6 +263,58 @@ fun SequencerScreen(vm: BeatViewModel) {
     if (showProjects) ProjectsDialog(vm, onDismiss = { showProjects = false })
     if (showMaster) MasterDialog(vm, project, onDismiss = { showMaster = false })
     if (showAbout) AboutDialog(onDismiss = { showAbout = false })
+    if (showAddPart) AddPartDialog(
+        onKeys = { sound -> showAddPart = false; val i = vm.addKeysPart(sound); if (i >= 0) onOpenPart(i) },
+        onDismiss = { showAddPart = false }
+    )
+}
+
+/** The parts of this loop: the drums (this screen) and keyboard parts. */
+@Composable
+private fun PartsStrip(names: List<String>, muted: List<Boolean>, canAdd: Boolean, onOpen: (Int) -> Unit, onAdd: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FilterChip(selected = true, onClick = {}, label = { Text("Drums") })
+        names.forEachIndexed { i, n ->
+            FilterChip(selected = false, onClick = { onOpen(i) },
+                leadingIcon = { Icon(Icons.Filled.Piano, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                label = { Text(if (muted[i]) "$n (muted)" else n, maxLines = 1) })
+        }
+        if (canAdd) AssistChip(onClick = onAdd, label = { Text("Add") },
+            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp)) })
+    }
+}
+
+@Composable
+private fun AddPartDialog(onKeys: (Int) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add to this loop") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Keyboard: pick a sound to start with. You can change it later.", color = TbColors.TextDim, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                SynthInfo.factoryNames.forEachIndexed { i, n ->
+                    if (i > 0) TextButton(onClick = { onKeys(i) }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Filled.Piano, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(n, modifier = Modifier.weight(1f))
+                    }
+                }
+                TextButton(onClick = { onKeys(0) }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Piano, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Empty sound (build your own)", modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Mic recording comes in the next update.", color = TbColors.TextDim, fontSize = 13.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
