@@ -56,6 +56,23 @@ struct KeysPart {
     std::vector<Event> events;
 };
 
+constexpr int kMaxAudioParts = 8;
+constexpr int kAudioSampleBase = 16;   // engine sample slot of audio part i = kAudioSampleBase + i
+
+// A recorded take (mic) that plays from the start of its loop, next to the drums.
+// The take is stored so that its first sample is step 0 of the part.
+struct AudioPart {
+    int sampleId = -1;             // engine sample slot holding the take
+    int lengthSteps = 16;          // 16, 32, 48 or 64
+    float volume = 0.8f;
+    float pan = 0.0f;
+    bool mute = false;
+    bool solo = false;
+    float trimStart = 0.0f;        // seconds into the take: silent before this
+    float trimEnd = 1e6f;          // seconds into the take: silent after this
+    float nudge = 0.0f;            // seconds: moves the take later (+) or earlier (-)
+};
+
 // Every step is a 1/16 note. 16 steps = 1 bar of 4/4.
 struct Pattern {
     int numSteps = 16;   // 8, 16 or 32
@@ -64,6 +81,7 @@ struct Pattern {
     float masterVolume = 1.0f;
     std::vector<Row> rows;  // up to kMaxRows
     std::vector<KeysPart> keys;  // up to kMaxKeysParts
+    std::vector<AudioPart> audio;  // up to kMaxAudioParts
     uint64_t generation = 0;     // set by the engine; changes with every edit
 
     // Checks the keyboard parts and builds their event lists (swing included).
@@ -76,7 +94,10 @@ struct Pattern {
     // Version 2 adds, after the rows: [numParts, then per part:
     //   lengthSteps, volume, pan, mute, solo, patchSize, patch..., numNotes,
     //   numNotes x (start, length, pitch, velocity)]
-    static constexpr int kVersion = 2;
+    // Version 3 adds, after the keyboard parts: [numAudio, then per part:
+    //   sampleId, lengthSteps, volume, pan, mute, solo, trimStart, trimEnd, nudge]
+    static constexpr int kVersion = 3;
+    static constexpr int kAudioPartSize = 9;
     static constexpr int kHeaderSize = 6;
     static constexpr int kRowSize = 10 + kMaxSteps * 2;
     std::vector<float> encode() const;

@@ -20,6 +20,7 @@ jobs:
         run: |
           build/tb_tests
           build/tb_synth_tests
+          build/tb_recorder_tests
       - name: Render demo beats
         run: |
           mkdir -p demo

@@ -65,6 +65,16 @@ public:
     void noteOff(int part, int pitch);
     // Frees old patterns and samples the audio thread no longer uses.
     void collectGarbage();
+    // Metronome clicks on every beat while the play position is below untilStep
+    // (steps since play started). Negative = off. Used for the count-in.
+    void setClick(double untilStep) { clickUntil_.store(untilStep, std::memory_order_relaxed); }
+    // Asks the engine to note the exact output frame at which the play position
+    // reaches `step`. markerFrame() then returns it (counted like framesRendered(),
+    // with the master chain's delay included), or -1 until it is reached.
+    void armMarker(double step);
+    int64_t markerFrame() const { return markerFrame_.load(std::memory_order_acquire); }
+    // Frames rendered since the engine was made.
+    int64_t framesRendered() const { return framesRendered_.load(std::memory_order_acquire); }
 
     // ---- read by the UI for display (lock-free)
     int currentStep() const { return currentStep_.load(std::memory_order_relaxed); }
@@ -95,6 +105,8 @@ private:
     void renderAll(const Pattern* p, float* left, float* right, int frames);
     void syncParts(const Pattern* p, bool playing);
     void fireKeys(const Pattern& p, double now, bool anySolo);
+    void renderAudioParts(const Pattern* p, float* left, float* right, int frames);
+    void renderClick(float* left, float* right, int frames);
     void retire(std::function<void()> deleter);
 
     const float sr_;
@@ -150,6 +162,15 @@ private:
     std::atomic<uint32_t> liveHead_{0}, liveTail_{0};
     uint64_t generation_ = 0;   // control side
     std::atomic<float> position_{0};
+
+    // audio parts, metronome and the recording marker
+    double curInc_ = 0.0;        // steps per frame in this block (0 when stopped)
+    bool anySolo_ = false;
+    std::atomic<double> clickUntil_{-1.0};
+    struct Click { int left = 0; float phase = 0, inc = 0, amp = 0; } click_;
+    std::atomic<double> markerStep_{-1.0};
+    std::atomic<int64_t> markerFrame_{-1};
+    std::atomic<int64_t> framesRendered_{0};
 
     // audio -> UI
     std::atomic<int> currentStep_{-1};

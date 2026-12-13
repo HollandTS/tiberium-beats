@@ -199,8 +199,66 @@ void Engine::renderVoices(float* left, float* right, int frames) {
     }
 }
 
+void Engine::armMarker(double step) {
+    markerFrame_.store(-1, std::memory_order_release);
+    markerStep_.store(step, std::memory_order_release);
+}
+
+void Engine::renderClick(float* left, float* right, int frames) {
+    for (int i = 0; i < frames && click_.left > 0; ++i, --click_.left) {
+        // A short sine blip with a fast decay.
+        const float env = click_.amp * (static_cast<float>(click_.left) / (0.03f * sr_));
+        const float v = std::sin(click_.phase) * env;
+        click_.phase += click_.inc;
+        if (click_.phase > kTwoPi) click_.phase -= kTwoPi;
+        left[i] += v;
+        right[i] += v;
+    }
+}
+
+void Engine::renderAudioParts(const Pattern* p, float* left, float* right, int frames) {
+    if (!p || curInc_ <= 0.0) return;
+    const double stepsPerSec = curInc_ * sr_;
+    for (const AudioPart& a : p->audio) {
+        if (a.mute || (anySolo_ && !a.solo) || a.sampleId < 0 || a.sampleId >= kMaxSamples) continue;
+        const SampleBuffer* s = samplePtrs_[a.sampleId].load(std::memory_order_acquire);
+        if (!s || s->left.size() < 2) continue;
+        const float* sl = s->left.data();
+        const float* sr = s->right.size() == s->left.size() ? s->right.data() : sl;
+        const double rate = s->sampleRate;
+        const double last = static_cast<double>(s->left.size() - 1);
+        const double t0 = std::max(0.0, static_cast<double>(a.trimStart) * rate);
+        const double t1 = std::min(last, static_cast<double>(a.trimEnd) * rate);
+        if (t1 <= t0) continue;
+        const double fade = 0.004 * rate;                 // 4 ms, in take frames
+        const double partFade = 0.004 * stepsPerSec;      // 4 ms, in steps
+        const double len = a.lengthSteps;
+        const float angle = (clampf(a.pan, -1.0f, 1.0f) + 1.0f) * (kPi / 4.0f);
+        const float gl = std::min(a.volume, std::cos(angle) * a.volume * 1.41421356f);
+        const float gr = std::min(a.volume, std::sin(angle) * a.volume * 1.41421356f);
+        for (int i = 0; i < frames; ++i) {
+            const double ph = stepPhase_ + i * curInc_;
+            const double inPart = ph - std::floor(ph / len) * len;
+            const double x = (inPart / stepsPerSec - a.nudge) * rate;
+            if (x < t0 || x >= t1) continue;
+            const int64_t xi = static_cast<int64_t>(x);
+            const float fr = static_cast<float>(x - static_cast<double>(xi));
+            double g = 1.0;
+            if (x - t0 < fade) g = (x - t0) / fade;
+            if (t1 - x < fade) g = std::min(g, (t1 - x) / fade);
+            if (len - inPart < partFade) g = std::min(g, (len - inPart) / partFade);
+            const float vl = sl[xi] + (sl[xi + 1] - sl[xi]) * fr;
+            const float vr = sr[xi] + (sr[xi + 1] - sr[xi]) * fr;
+            left[i] += vl * static_cast<float>(g) * gl;
+            right[i] += vr * static_cast<float>(g) * gr;
+        }
+    }
+}
+
 void Engine::renderAll(const Pattern* p, float* left, float* right, int frames) {
     renderVoices(left, right, frames);
+    renderAudioParts(p, left, right, frames);
+    renderClick(left, right, frames);
     const int nk = p ? static_cast<int>(p->keys.size()) : 0;
     for (int i = 0; i < nk; ++i) {
         const KeysPart& kp = p->keys[i];
@@ -338,7 +396,11 @@ void Engine::render(float* left, float* right, int frames) {
     if (p) {
         for (const Row& r : p->rows) anySolo = anySolo || r.solo;
         for (const KeysPart& k : p->keys) anySolo = anySolo || k.solo;
+        for (const AudioPart& a : p->audio) anySolo = anySolo || a.solo;
     }
+    curInc_ = inc;
+    anySolo_ = anySolo;
+    const double phaseStart = stepPhase_;
 
     int pos = 0;
     while (pos < frames) {
@@ -371,6 +433,14 @@ void Engine::render(float* left, float* right, int frames) {
                         triggerRow(*p, row, s.velocity);
                     }
                     currentStep_.store(step, std::memory_order_relaxed);
+                    if (nextStep_ % 4 == 0 &&
+                        static_cast<double>(nextStep_) < clickUntil_.load(std::memory_order_relaxed)) {
+                        const bool bar = nextStep_ % 16 == 0;
+                        click_.left = static_cast<int>(0.03f * sr_);
+                        click_.phase = 0;
+                        click_.inc = kTwoPi * (bar ? 1760.0f : 1320.0f) / sr_;
+                        click_.amp = bar ? 0.5f : 0.35f;
+                    }
                     ++nextStep_;
                 }
                 fireKeys(*p, now, anySolo);
@@ -383,6 +453,14 @@ void Engine::render(float* left, float* right, int frames) {
     }
 
     position_.store(static_cast<float>(stepPhase_), std::memory_order_relaxed);
+    const double marker = markerStep_.load(std::memory_order_acquire);
+    if (marker >= 0.0 && playing && stepPhase_ >= marker && inc > 0.0) {
+        const double offset = std::max(0.0, (marker - phaseStart) / inc);
+        markerFrame_.store(framesRendered_.load(std::memory_order_relaxed) + static_cast<int64_t>(std::llround(offset)) +
+                               master_.latencyFrames(), std::memory_order_release);
+        markerStep_.store(-1.0, std::memory_order_release);
+    }
+    framesRendered_.store(framesRendered_.load(std::memory_order_relaxed) + frames, std::memory_order_release);
     master_.process(left, right, frames);
 
     const float mv = p ? clampf(p->masterVolume, 0.0f, 1.0f) : 1.0f;

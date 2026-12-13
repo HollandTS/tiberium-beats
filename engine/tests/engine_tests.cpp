@@ -78,7 +78,7 @@ static void testPatternCodec() {
     p.rows[2].pan = -0.5f;
     p.rows[1].steps[3].probability = 0.25f;
     std::vector<float> enc = p.encode();
-    CHECK(static_cast<int>(enc.size()) == Pattern::kHeaderSize + 4 * Pattern::kRowSize + 1, "size %zu", enc.size());
+    CHECK(static_cast<int>(enc.size()) == Pattern::kHeaderSize + 4 * Pattern::kRowSize + 2, "size %zu", enc.size());
     Pattern q;
     CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), q), "decode failed");
     CHECK(q.rows.size() == p.rows.size(), "rows");
@@ -199,6 +199,126 @@ static std::shared_ptr<SampleBuffer> sineSample(float freq, float seconds, float
     s->left.resize(n);
     for (long i = 0; i < n; ++i) s->left[i] = 0.5f * std::sin(2.0f * kPi * freq * i / sr) * (1.0f - float(i) / n);
     return s;
+}
+
+// A take of `seconds` that is silent except for a burst starting at `at` seconds.
+static std::shared_ptr<const SampleBuffer> burstTake(double seconds, double at, float sr) {
+    auto b = std::make_shared<SampleBuffer>();
+    b->sampleRate = sr;
+    b->left.assign(static_cast<size_t>(seconds * sr), 0.0f);
+    const size_t s0 = static_cast<size_t>(at * sr);
+    for (size_t i = s0; i < s0 + 2000 && i < b->left.size(); ++i)
+        b->left[i] = 0.5f * std::sin(static_cast<float>(i - s0) * 0.13f + 0.5f);
+    b->right = b->left;
+    return b;
+}
+
+static void testAudioParts() {
+    std::printf("audio parts, click and marker\n");
+    const float sr = 48000.0f;
+    const int lat = [&] { MasterChain mc; mc.prepare(sr); return mc.latencyFrames(); }();
+    // Codec round trip, and version 2 data still loads.
+    {
+        Pattern p = makeStarterPattern(0);
+        AudioPart a; a.sampleId = kAudioSampleBase + 1; a.lengthSteps = 32; a.volume = 0.6f;
+        a.pan = -0.3f; a.solo = true; a.trimStart = 0.25f; a.trimEnd = 3.5f; a.nudge = -0.012f;
+        p.audio.push_back(a);
+        std::vector<float> enc = p.encode();
+        Pattern d;
+        CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), d), "decode with audio");
+        CHECK(d.audio.size() == 1, "audio parts %zu", d.audio.size());
+        if (d.audio.size() == 1) {
+            const AudioPart& b = d.audio[0];
+            CHECK(b.sampleId == a.sampleId && b.lengthSteps == 32 && b.solo && !b.mute, "audio settings kept");
+            CHECK(b.trimStart == 0.25f && b.trimEnd == 3.5f && b.nudge == -0.012f, "trim kept");
+        }
+        CHECK(!Pattern::decode(enc.data(), static_cast<int>(enc.size()) - 2, d), "truncated audio refused");
+        std::vector<float> bad = enc;
+        bad[bad.size() - 9] = 999.0f;  // sample id out of range
+        CHECK(Pattern::decode(bad.data(), static_cast<int>(bad.size()), d) && d.audio[0].sampleId == -1,
+              "bad sample id made safe");
+        std::vector<float> v2 = makeStarterPattern(0).encode();
+        v2[0] = 2; v2.pop_back();
+        CHECK(Pattern::decode(v2.data(), static_cast<int>(v2.size()), d) && d.audio.empty(), "v2 loads");
+    }
+    // A take plays in time with the loop, at any block size, and loops with its part.
+    for (int block : {64, 333, 1024}) {
+        Engine e(sr, 1024);
+        MasterSettings m; m.glueAmount = 0.0f; m.airDb = 0.0f;
+        e.setMaster(m);
+        e.setSample(kAudioSampleBase, burstTake(2.0, 0.25, 44100.0f));
+        Pattern p; p.tempo = 120.0f;   // a step is 6000 frames, 16 steps = 2 s
+        AudioPart a; a.sampleId = kAudioSampleBase; a.volume = 1.0f;
+        p.audio.push_back(a);
+        e.setPattern(p);
+        e.play();
+        std::vector<float> x = renderMono(e, static_cast<long>(sr * 4.2), block);
+        auto on = onsets(x, 0.002f, 3000);
+        CHECK(on.size() == 2, "block %d found %zu take onsets", block, on.size());
+        if (on.size() == 2) {
+            CHECK(std::labs(on[0] - (12000 + lat)) <= 2, "block %d take at %ld", block, on[0]);
+            CHECK(std::labs(on[1] - (96000 + 12000 + lat)) <= 2, "block %d loop at %ld", block, on[1]);
+        }
+    }
+    // Nudge moves it, trim cuts it, mute silences it.
+    {
+        auto run = [&](AudioPart a) {
+            Engine e(sr, 512);
+            MasterSettings m; m.glueAmount = 0.0f; m.airDb = 0.0f;
+            e.setMaster(m);
+            e.setSample(kAudioSampleBase, burstTake(2.0, 0.25, sr));
+            Pattern p; p.tempo = 120.0f;
+            a.sampleId = kAudioSampleBase;
+            p.audio.push_back(a);
+            e.setPattern(p);
+            e.play();
+            return onsets(renderMono(e, 90000, 256), 0.002f, 3000);
+        };
+        AudioPart a;
+        a.nudge = 0.01f;
+        auto on = run(a);
+        CHECK(on.size() == 1 && std::labs(on[0] - (12000 + 480 + lat)) <= 2, "nudged take at %ld", on.empty() ? -1L : on[0]);
+        a = AudioPart{}; a.trimEnd = 0.2f;
+        CHECK(run(a).empty(), "trimmed burst is gone");
+        a = AudioPart{}; a.mute = true;
+        CHECK(run(a).empty(), "muted take is silent");
+        a = AudioPart{}; a.sampleId = 40;   // run() sets the id back, so test a missing slot directly
+        Engine e(sr, 512);
+        Pattern p; p.audio.push_back(a);
+        e.setPattern(p);
+        e.play();
+        auto x = renderMono(e, 24000, 256);
+        float peak = 0; for (float v : x) peak = std::max(peak, std::abs(v));
+        CHECK(peak < 1e-4f, "missing take is silent (%.5f)", peak);
+    }
+    // Count-in clicks on each beat below the limit, then stops.
+    {
+        Engine e(sr, 512);
+        MasterSettings m; m.glueAmount = 0.0f; m.airDb = 0.0f;
+        e.setMaster(m);
+        Pattern p; p.tempo = 120.0f;
+        e.setPattern(p);
+        e.setClick(16.0);
+        e.play();
+        auto x = renderMono(e, static_cast<long>(sr * 3.0), 256);
+        auto on = onsets(x, 0.002f, 3000);
+        CHECK(on.size() == 4, "count-in clicks %zu", on.size());
+        for (size_t i = 0; i < on.size() && i < 4; ++i)
+            CHECK(std::labs(on[i] - static_cast<long>(i * 24000 + lat)) <= 2, "click %zu at %ld", i, on[i]);
+    }
+    // The marker gives the exact output frame of a step.
+    for (int block : {64, 500}) {
+        Engine e(sr, 1024);
+        Pattern p; p.tempo = 120.0f;
+        e.setPattern(p);
+        renderMono(e, 1234, block);       // some frames before play
+        e.armMarker(16.0);
+        e.play();
+        CHECK(e.markerFrame() < 0, "marker not set yet");
+        renderMono(e, static_cast<long>(sr * 2.5), block);
+        CHECK(e.markerFrame() == 1234 + 96000 + lat, "block %d marker %lld", block,
+              static_cast<long long>(e.markerFrame()));
+    }
 }
 
 static void testSamples() {
@@ -334,7 +454,7 @@ static void testKeys() {
         CHECK(!Pattern::decode(enc.data(), static_cast<int>(enc.size()) - 3, d), "truncated refused");
         // Old version 1 data still loads.
         std::vector<float> v1 = makeStarterPattern(0).encode();
-        v1[0] = 1; v1.pop_back();
+        v1[0] = 1; v1.pop_back(); v1.pop_back();
         CHECK(Pattern::decode(v1.data(), static_cast<int>(v1.size()), d) && d.keys.empty(), "v1 loads");
     }
     // A note starts exactly on its step, at any block size.
@@ -425,6 +545,7 @@ static void testKeys() {
 int main() {
     testPatternCodec();
     testKeys();
+    testAudioParts();
     testFills();
     testWav();
     testTiming();

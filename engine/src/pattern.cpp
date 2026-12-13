@@ -51,10 +51,32 @@ std::vector<float> Pattern::encode() const {
             d.push_back(n.velocity);
         }
     }
+    d.push_back(static_cast<float>(audio.size()));
+    for (const AudioPart& a : audio) {
+        d.push_back(static_cast<float>(a.sampleId));
+        d.push_back(static_cast<float>(a.lengthSteps));
+        d.push_back(a.volume);
+        d.push_back(a.pan);
+        d.push_back(a.mute ? 1.0f : 0.0f);
+        d.push_back(a.solo ? 1.0f : 0.0f);
+        d.push_back(a.trimStart);
+        d.push_back(a.trimEnd);
+        d.push_back(a.nudge);
+    }
     return d;
 }
 
 void Pattern::prepare() {
+    if (audio.size() > static_cast<size_t>(kMaxAudioParts)) audio.resize(kMaxAudioParts);
+    for (AudioPart& a : audio) {
+        a.lengthSteps = std::clamp((a.lengthSteps + 15) / 16 * 16, 16, kMaxKeysSteps);
+        if (a.sampleId < 0 || a.sampleId >= 64) a.sampleId = -1;
+        a.volume = clampf(a.volume, 0.0f, 1.5f);
+        a.pan = clampf(a.pan, -1.0f, 1.0f);
+        a.trimStart = std::max(0.0f, a.trimStart);
+        a.trimEnd = std::max(a.trimStart, a.trimEnd);
+        a.nudge = clampf(a.nudge, -1.0f, 1.0f);
+    }
     if (keys.size() > static_cast<size_t>(kMaxKeysParts)) keys.resize(kMaxKeysParts);
     for (KeysPart& k : keys) {
         int len = std::clamp((k.lengthSteps + 15) / 16 * 16, 16, kMaxKeysSteps);
@@ -90,7 +112,7 @@ void Pattern::prepare() {
 bool Pattern::decode(const float* data, int size, Pattern& out) {
     if (!data || size < kHeaderSize) return false;
     const int version = static_cast<int>(data[0]);
-    if (version != 1 && version != 2) return false;
+    if (version < 1 || version > 3) return false;
     const int steps = static_cast<int>(data[1]);
     const int nRows = static_cast<int>(data[2]);
     if (steps < 1 || steps > kMaxSteps || nRows < 0 || nRows > kMaxRows) return false;
@@ -154,6 +176,28 @@ bool Pattern::decode(const float* data, int size, Pattern& out) {
                 part.notes[i] = {p[0], p[1], static_cast<int>(std::lround(p[2])), p[3]};
             }
             out.keys.push_back(std::move(part));
+        }
+    }
+    out.audio.clear();
+    if (version >= 3) {
+        const float* end = data + size;
+        if (end - p < 1 || !std::isfinite(*p)) return false;
+        int nAudio = static_cast<int>(*p++);
+        if (nAudio < 0 || nAudio > kMaxAudioParts || end - p < static_cast<long>(nAudio) * kAudioPartSize) return false;
+        for (int a = 0; a < nAudio; ++a, p += kAudioPartSize) {
+            for (int j = 0; j < kAudioPartSize; ++j)
+                if (!std::isfinite(p[j])) return false;
+            AudioPart ap;
+            ap.sampleId = static_cast<int>(p[0]);
+            ap.lengthSteps = static_cast<int>(p[1]);
+            ap.volume = p[2];
+            ap.pan = p[3];
+            ap.mute = p[4] > 0.5f;
+            ap.solo = p[5] > 0.5f;
+            ap.trimStart = p[6];
+            ap.trimEnd = p[7];
+            ap.nudge = p[8];
+            out.audio.push_back(ap);
         }
     }
     out.prepare();

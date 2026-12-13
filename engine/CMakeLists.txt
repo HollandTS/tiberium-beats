@@ -13,7 +13,8 @@ add_library(tb_engine STATIC
     src/engine.cpp
     src/wav_writer.cpp
     src/wavetable.cpp
-    src/synth.cpp)
+    src/synth.cpp
+    src/recorder.cpp)
 target_include_directories(tb_engine PUBLIC include)
 if(NOT MSVC)
     target_compile_options(tb_engine PRIVATE -Wall -Wextra -O2)
@@ -26,6 +27,8 @@ if(NOT ANDROID)
     target_link_libraries(tb_tests PRIVATE tb_engine Threads::Threads)
     add_executable(tb_synth_tests tests/synth_tests.cpp)
     target_link_libraries(tb_synth_tests PRIVATE tb_engine)
+    add_executable(tb_recorder_tests tests/recorder_tests.cpp)
+    target_link_libraries(tb_recorder_tests PRIVATE tb_engine Threads::Threads)
     add_executable(tb_render_demo tools/render_demo.cpp)
     target_link_libraries(tb_render_demo PRIVATE tb_engine)
     add_executable(tb_render_synth_demo tools/render_synth_demo.cpp)
@@ -33,4 +36,5 @@ if(NOT ANDROID)
     enable_testing()
     add_test(NAME engine_tests COMMAND tb_tests)
     add_test(NAME synth_tests COMMAND tb_synth_tests)
+    add_test(NAME recorder_tests COMMAND tb_recorder_tests)
 endif()
