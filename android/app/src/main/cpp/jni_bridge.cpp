@@ -205,3 +205,72 @@ TB_JNI(jfloatArray, nativeTableShape)(JNIEnv* env, jobject, jint table, jfloat p
     env->SetFloatArrayRegion(out, 0, points, v.data());
     return out;
 }
+
+// ------------------------------------------------------------------ mic recording
+
+TB_JNI(jboolean, nativeInputStart)(JNIEnv*, jobject) { return host().startInput() ? JNI_TRUE : JNI_FALSE; }
+
+TB_JNI(void, nativeInputStop)(JNIEnv*, jobject) { host().stopInput(); }
+
+TB_JNI(jfloat, nativeInputLevel)(JNIEnv*, jobject) { return host().inputLevel(); }
+
+// Clicks on each beat while the play position is below untilStep (negative = off).
+TB_JNI(void, nativeSetClick)(JNIEnv*, jobject, jfloat untilStep) { host().engine()->setClick(untilStep); }
+
+TB_JNI(jboolean, nativeLatencyTestStart)(JNIEnv*, jobject) {
+    return host().startLatencyTest() ? JNI_TRUE : JNI_FALSE;
+}
+
+// Returns null while running, or [state, found, correctionMs, spreadMs] where
+// state is 1 for a good result, 0 for an unsure one and -1 if it could not run.
+TB_JNI(jfloatArray, nativeLatencyTestPoll)(JNIEnv* env, jobject) {
+    tb::LatencyResult r;
+    const int s = host().pollLatencyTest(r);
+    if (s == 0) return nullptr;
+    const float v[4] = {s < 0 ? -1.0f : (r.ok ? 1.0f : 0.0f), static_cast<float>(r.found),
+                        static_cast<float>(r.correctionMs), static_cast<float>(r.spreadMs)};
+    jfloatArray out = env->NewFloatArray(4);
+    env->SetFloatArrayRegion(out, 0, 4, v);
+    return out;
+}
+
+TB_JNI(void, nativeArmTake)(JNIEnv*, jobject, jint startStep, jint lengthSteps) {
+    host().armTake(startStep, lengthSteps);
+}
+
+// -1 failed, 0 still recording, 1 ready.
+TB_JNI(jint, nativePollTake)(JNIEnv*, jobject, jfloat offsetMs) { return host().pollTake(offsetMs); }
+
+TB_JNI(void, nativeCancelTake)(JNIEnv*, jobject) { host().cancelTake(); }
+
+// A small picture of the finished take: the peak of each slice.
+TB_JNI(jfloatArray, nativeTakeOverview)(JNIEnv* env, jobject, jint points) {
+    const auto& t = host().take();
+    if (t.empty() || points < 1 || points > 4096) return nullptr;
+    std::vector<float> o = tb::overview(t.data(), static_cast<int64_t>(t.size()), points);
+    jfloatArray out = env->NewFloatArray(points);
+    env->SetFloatArrayRegion(out, 0, points, o.data());
+    return out;
+}
+
+TB_JNI(jfloat, nativeTakeSeconds)(JNIEnv*, jobject) {
+    const auto& t = host().take();
+    return t.empty() ? 0.0f : static_cast<float>(t.size()) / host().takeSampleRate();
+}
+
+// Saves the finished take as a 24-bit WAV at `path` and loads it into sample slot `slot`.
+TB_JNI(jboolean, nativeKeepTake)(JNIEnv* env, jobject, jint slot, jstring path) {
+    const auto& t = host().take();
+    if (t.empty() || slot < 0 || slot >= tb::kMaxSamples) return JNI_FALSE;
+    const char* cpath = env->GetStringUTFChars(path, nullptr);
+    std::string spath(cpath ? cpath : "");
+    if (cpath) env->ReleaseStringUTFChars(path, cpath);
+    const int rate = static_cast<int>(host().takeSampleRate());
+    if (!tb::writeWav(spath, t.data(), t.data(), static_cast<long>(t.size()), rate, tb::WavFormat::Pcm24))
+        return JNI_FALSE;
+    auto s = std::make_shared<tb::SampleBuffer>();
+    s->left = t;
+    s->sampleRate = static_cast<float>(rate);
+    host().engine()->setSample(slot, s);
+    return JNI_TRUE;
+}

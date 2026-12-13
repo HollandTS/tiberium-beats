@@ -16,7 +16,10 @@ import app.tiberiumbeats.audio.NativeEngine
 import app.tiberiumbeats.audio.SampleDecoder
 import app.tiberiumbeats.data.ProjectInfo
 import app.tiberiumbeats.data.ProjectStore
+import app.tiberiumbeats.model.AUDIO_SAMPLE_BASE
+import app.tiberiumbeats.model.AudioPartState
 import app.tiberiumbeats.model.Fill
+import app.tiberiumbeats.model.MAX_AUDIO_PARTS
 import app.tiberiumbeats.model.KeysPartState
 import app.tiberiumbeats.model.MAX_KEYS_PARTS
 import app.tiberiumbeats.model.MAX_NOTES
@@ -42,6 +45,23 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+/** What the mic screen is doing. */
+sealed interface MicState {
+    data object Idle : MicState
+    /** Waiting for the take to start; beatsLeft counts down the count-in (0 when there is none). */
+    data class Waiting(val beatsLeft: Int) : MicState
+    data class Recording(val progress: Float) : MicState
+    data class Review(val part: Int, val shape: FloatArray, val seconds: Float) : MicState
+    data class Failed(val message: String) : MicState
+}
+
+/** The phone delay test. */
+sealed interface LatencyState {
+    data object Idle : LatencyState
+    data object Running : LatencyState
+    data class Done(val good: Boolean, val message: String) : LatencyState
+}
 
 sealed interface ExportState {
     data object Idle : ExportState
@@ -90,8 +110,33 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     private var pollJob: Job? = null
     private var exportCancelled = false
 
-    // Which file is loaded in each engine sample slot (slot = row index).
-    private val loadedSlots = arrayOfNulls<String>(MAX_ROWS)
+    // Which file is loaded in each engine sample slot (slot = row index, mic parts from 16).
+    private val loadedSlots = arrayOfNulls<String>(AUDIO_SAMPLE_BASE + MAX_AUDIO_PARTS)
+
+    private val prefs = app.getSharedPreferences("tiberium", android.content.Context.MODE_PRIVATE)
+
+    private val _mic = MutableStateFlow<MicState>(MicState.Idle)
+    val micState: StateFlow<MicState> = _mic.asStateFlow()
+
+    private val _micLevel = MutableStateFlow(0f)
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
+
+    private val _micOn = MutableStateFlow(false)
+    val micOn: StateFlow<Boolean> = _micOn.asStateFlow()
+
+    private val _latency = MutableStateFlow<LatencyState>(LatencyState.Idle)
+    val latencyState: StateFlow<LatencyState> = _latency.asStateFlow()
+
+    /** Moves takes to make up for the phone's delay. + means the sound moves earlier. */
+    private val _micOffset = MutableStateFlow(prefs.getFloat("mic_offset_ms", 0f))
+    val micOffsetMs: StateFlow<Float> = _micOffset.asStateFlow()
+
+    private val _latencyTested = MutableStateFlow(prefs.getBoolean("mic_tested", false))
+    val latencyTested: StateFlow<Boolean> = _latencyTested.asStateFlow()
+
+    private var levelJob: Job? = null
+    private var takeJob: Job? = null
+    private var takeStartedPlay = false
     private val decodeCache = HashMap<String, DecodedSample>()
 
     init {
@@ -118,6 +163,7 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     fun onAppHidden() {
         allKeysUp()
         stopRecording()
+        stopMic()
         if (_playing.value) togglePlay()
         NativeEngine.nativeStop()
         saveNow()
@@ -414,6 +460,233 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopRecording() { _recording.value = false; recordStarts.clear() }
 
+    // ------------------------------------------------------------ mic parts
+
+    private fun editAudio(part: Int, keepUndo: Boolean = true, change: (AudioPartState) -> AudioPartState) = edit(keepUndo) { p ->
+        if (part !in p.audio.indices) p
+        else p.copy(audio = p.audio.toMutableList().also { it[part] = change(it[part]) })
+    }
+
+    /** Adds an empty mic part. Returns its index, or -1 if there is no room. */
+    fun addAudioPart(): Int {
+        val p = _project.value
+        if (p.audio.size >= MAX_AUDIO_PARTS) return -1
+        var n = p.audio.size + 1
+        while (p.audio.any { it.name == "Mic $n" }) n++
+        edit { it.copy(audio = it.audio + AudioPartState(name = "Mic $n")) }
+        return _project.value.audio.size - 1
+    }
+
+    fun removeAudioPart(part: Int) = edit { p ->
+        if (part !in p.audio.indices) p else p.copy(audio = p.audio.toMutableList().also { it.removeAt(part) })
+    }
+
+    fun renameAudioPart(part: Int, name: String) = editAudio(part, false) { it.copy(name = name.take(24).ifBlank { it.name }) }
+    fun setAudioMix(part: Int, volume: Float, pan: Float, keepUndo: Boolean = false) =
+        editAudio(part, keepUndo) { it.copy(volume = volume.coerceIn(0f, 1.5f), pan = pan.coerceIn(-1f, 1f)) }
+    fun toggleAudioMute(part: Int) = editAudio(part) { it.copy(mute = !it.mute) }
+    fun toggleAudioSolo(part: Int) = editAudio(part) { it.copy(solo = !it.solo) }
+    fun setAudioLength(part: Int, steps: Int) = editAudio(part) { it.copy(lengthSteps = steps.coerceIn(16, 64)) }
+
+    /** Trim in seconds. Slider drags skip undo; call markUndoPoint() when a drag starts. */
+    fun setAudioTrim(part: Int, start: Float, end: Float) = editAudio(part, false) {
+        val s = start.coerceAtLeast(0f)
+        it.copy(trimStart = s, trimEnd = end.coerceAtLeast(s + 0.01f))
+    }
+
+    fun setAudioNudge(part: Int, seconds: Float) = editAudio(part, false) { it.copy(nudge = seconds.coerceIn(-0.25f, 0.25f)) }
+
+    /** Opens the mic. Call when the mic screen shows and the permission is granted. */
+    fun startMic(): Boolean {
+        if (_micOn.value) return true
+        if (!NativeEngine.nativeInputStart()) {
+            _mic.value = MicState.Failed("Could not open the microphone. Close other apps that use it and try again.")
+            return false
+        }
+        _micOn.value = true
+        levelJob?.cancel()
+        levelJob = viewModelScope.launch {
+            while (isActive) {
+                val l = NativeEngine.nativeInputLevel()
+                _micLevel.value = maxOf(l, _micLevel.value * 0.8f)
+                delay(50)
+            }
+        }
+        return true
+    }
+
+    fun stopMic() {
+        takeJob?.cancel()
+        levelJob?.cancel()
+        if (_mic.value is MicState.Waiting || _mic.value is MicState.Recording) {
+            NativeEngine.nativeCancelTake()
+            _mic.value = MicState.Idle
+        }
+        NativeEngine.nativeSetClick(-1f)
+        if (takeStartedPlay && _playing.value) togglePlay()
+        takeStartedPlay = false
+        if (_micOn.value) NativeEngine.nativeInputStop()
+        _micOn.value = false
+        _micLevel.value = 0f
+        if (_latency.value is LatencyState.Running) _latency.value = LatencyState.Idle
+    }
+
+    /**
+     * Records one take for a mic part. When stopped, playback starts from the top,
+     * with a one-bar count-in if asked. When playing, the take starts on the next bar.
+     */
+    fun recordTake(part: Int, countIn: Boolean, click: Boolean) {
+        val p = _project.value
+        if (part !in p.audio.indices || !startMic()) return
+        if (_mic.value is MicState.Waiting || _mic.value is MicState.Recording) return
+        val len = p.audio[part].lengthSteps
+        val start: Int
+        if (_playing.value) {
+            val pos = maxOf(0f, NativeEngine.nativePosition())
+            start = (kotlin.math.ceil((pos + 2f) / 16f) * 16f).toInt()
+            takeStartedPlay = false
+            NativeEngine.nativeSetClick(if (click) (start + len).toFloat() else -1f)
+            NativeEngine.nativeArmTake(start, len)
+        } else {
+            start = if (countIn) 16 else 0
+            val clickUntil = if (click) start + len else start
+            NativeEngine.nativeSetClick(if (clickUntil > 0) clickUntil.toFloat() else -1f)
+            NativeEngine.nativeArmTake(start, len)
+            togglePlay()
+            takeStartedPlay = true
+        }
+        _mic.value = MicState.Waiting(if (takeStartedPlay && start > 0) 4 else 0)
+        val stepSeconds = 15f / p.tempo
+        takeJob?.cancel()
+        takeJob = viewModelScope.launch {
+            val deadline = System.currentTimeMillis() + ((start + len) * stepSeconds * 1000f).toLong() + 15000L
+            while (isActive) {
+                val r = NativeEngine.nativePollTake(_micOffset.value)
+                if (r == 1) {
+                    finishTake(part)
+                    return@launch
+                }
+                if (r == -1 || System.currentTimeMillis() > deadline) {
+                    if (r != -1) NativeEngine.nativeCancelTake()
+                    endTakePlayback()
+                    _mic.value = MicState.Failed("The recording did not work. Please try again.")
+                    return@launch
+                }
+                val pos = NativeEngine.nativePosition()
+                _mic.value = if (pos < start) {
+                    MicState.Waiting(if (takeStartedPlay && start > 0) kotlin.math.ceil((start - pos) / 4f).toInt().coerceIn(1, 4) else 0)
+                } else {
+                    MicState.Recording(((pos - start) / len).coerceIn(0f, 1f))
+                }
+                delay(30)
+            }
+        }
+    }
+
+    private fun endTakePlayback() {
+        NativeEngine.nativeSetClick(-1f)
+        if (takeStartedPlay && _playing.value) togglePlay()
+        takeStartedPlay = false
+    }
+
+    private fun finishTake(part: Int) {
+        endTakePlayback()
+        val shape = NativeEngine.nativeTakeOverview(200) ?: FloatArray(200)
+        _mic.value = MicState.Review(part, shape, NativeEngine.nativeTakeSeconds())
+    }
+
+    fun cancelTake() {
+        takeJob?.cancel()
+        NativeEngine.nativeCancelTake()
+        endTakePlayback()
+        _mic.value = MicState.Idle
+    }
+
+    /** Keeps the take that is on screen: saves it in the project and puts it in the part. */
+    fun keepTake() {
+        val review = _mic.value as? MicState.Review ?: return
+        val part = review.part
+        if (part !in _project.value.audio.indices) { _mic.value = MicState.Idle; return }
+        val name = "mic-${System.currentTimeMillis()}.wav"
+        val file = File(store.audioFolder(projectId), name)
+        val slot = AUDIO_SAMPLE_BASE + part
+        if (!NativeEngine.nativeKeepTake(slot, file.absolutePath)) {
+            _mic.value = MicState.Failed("Could not save the recording. Is the phone full?")
+            return
+        }
+        loadedSlots[slot] = file.absolutePath
+        shapeCache[file.absolutePath] = TakeShape(review.shape, review.seconds)
+        editAudio(part) { it.copy(file = name, trimStart = 0f, trimEnd = review.seconds, nudge = 0f) }
+        _mic.value = MicState.Idle
+    }
+
+    fun discardTake() { _mic.value = MicState.Idle }
+
+    /** A take's picture (peaks) and length in seconds, for the trim view. Null if it can't be read. */
+    class TakeShape(val peaks: FloatArray, val seconds: Float)
+    private val shapeCache = HashMap<String, TakeShape>()
+
+    suspend fun takeShape(file: String): TakeShape? {
+        val path = File(store.audioFolder(projectId), file).absolutePath
+        shapeCache[path]?.let { return it }
+        val d = decodeCache[path] ?: withContext(Dispatchers.Default) {
+            runCatching { SampleDecoder.decode(File(path)) }.getOrNull()
+        } ?: return null
+        val points = 200
+        val n = d.left.size
+        val peaks = FloatArray(points) { p ->
+            val a = (n.toLong() * p / points).toInt()
+            val b = maxOf(a + 1, (n.toLong() * (p + 1) / points).toInt()).coerceAtMost(n)
+            var m = 0f
+            for (i in a until b) m = maxOf(m, kotlin.math.abs(d.left[i]))
+            m
+        }
+        val shape = TakeShape(peaks, n / d.sampleRate)
+        shapeCache[path] = shape
+        return shape
+    }
+
+    fun clearMicMessage() { if (_mic.value is MicState.Failed) _mic.value = MicState.Idle }
+
+    fun setMicOffset(ms: Float) {
+        val v = ms.coerceIn(-200f, 200f)
+        _micOffset.value = v
+        prefs.edit().putFloat("mic_offset_ms", v).apply()
+    }
+
+    /** Plays 8 clicks through the speaker and listens for them, to measure the phone's delay. */
+    fun runLatencyTest() {
+        if (_latency.value is LatencyState.Running) return
+        if (_playing.value) togglePlay()
+        if (!startMic()) return
+        _latency.value = LatencyState.Running
+        viewModelScope.launch {
+            delay(300)  // let the mic settle
+            if (!NativeEngine.nativeLatencyTestStart()) {
+                _latency.value = LatencyState.Done(false, "The test could not start. Please try again.")
+                return@launch
+            }
+            val deadline = System.currentTimeMillis() + 10000L
+            var result: FloatArray? = null
+            while (isActive && result == null && System.currentTimeMillis() < deadline) {
+                delay(100)
+                result = NativeEngine.nativeLatencyTestPoll()
+            }
+            val r = result
+            _latency.value = when {
+                r == null || r[0] < 0f -> LatencyState.Done(false, "The test could not run. Please try again.")
+                r[0] > 0f -> {
+                    setMicOffset(r[2])
+                    _latencyTested.value = true
+                    prefs.edit().putBoolean("mic_tested", true).apply()
+                    LatencyState.Done(true, "Done. Your takes will now land on the beat (fix: ${"%.0f".format(r[2])} ms).")
+                }
+                else -> LatencyState.Done(false,
+                    "I heard ${r[1].toInt()} of 8 clicks clearly. Unplug headphones, turn the volume up, and try again somewhere quiet.")
+            }
+        }
+    }
+
     // ------------------------------------------------------------ samples
 
     fun importSample(row: Int, uri: Uri) {
@@ -447,12 +720,15 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
         NativeEngine.nativeSetMaster(p.glue, p.punch, p.air, if (p.monoBass) 120f else 0f)
     }
 
-    /** Makes sure each sample row's file is loaded into its engine slot. */
+    /** Makes sure each sample row's file and each mic take is loaded into its engine slot. */
     private fun syncSamples(p: ProjectState) {
-        for (i in 0 until MAX_ROWS) {
+        for (i in loadedSlots.indices) {
             val r = p.rows.getOrNull(i)
-            val path = if (r != null && r.soundType == SoundType.Sample && r.sampleFile != null)
-                File(store.audioFolder(projectId), r.sampleFile).absolutePath else null
+            val m = if (i >= AUDIO_SAMPLE_BASE) p.audio.getOrNull(i - AUDIO_SAMPLE_BASE) else null
+            val path = if (i < MAX_ROWS) {
+                if (r != null && r.soundType == SoundType.Sample && r.sampleFile != null)
+                    File(store.audioFolder(projectId), r.sampleFile).absolutePath else null
+            } else if (m?.file != null) File(store.audioFolder(projectId), m.file).absolutePath else null
             if (loadedSlots[i] == path) continue
             loadedSlots[i] = path
             if (path == null) {
@@ -496,6 +772,7 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun switchTo(id: String, state: ProjectState) {
         saveNow()
+        cancelTake()
         if (_playing.value) togglePlay()
         projectId = id
         store.currentId = id

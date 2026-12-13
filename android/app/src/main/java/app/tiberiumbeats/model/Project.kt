@@ -6,6 +6,23 @@ import kotlinx.serialization.Serializable
 
 const val MAX_STEPS = 32
 const val MAX_ROWS = 16
+const val MAX_AUDIO_PARTS = 8
+const val AUDIO_SAMPLE_BASE = 16   // engine sample slot of the first mic part
+
+/** A part that plays one mic recording (a "take") in time with the loop. */
+@Serializable
+data class AudioPartState(
+    val name: String,
+    val file: String? = null,          // file name inside the project's audio folder
+    val lengthSteps: Int = 16,
+    val volume: Float = 0.9f,
+    val pan: Float = 0f,
+    val mute: Boolean = false,
+    val solo: Boolean = false,
+    val trimStart: Float = 0f,         // seconds into the take
+    val trimEnd: Float = 1000f,        // seconds into the take
+    val nudge: Float = 0f              // seconds, + plays later
+)
 
 enum class SoundType(val label: String) {
     Kick("Kick"),
@@ -67,7 +84,8 @@ data class ProjectState(
     val monoBass: Boolean = true,
     val keys: List<KeysPartState> = emptyList(),
     val scaleRoot: Int = 9,           // 0 = C ... 9 = A
-    val scale: String = "Minor"
+    val scale: String = "Minor",
+    val audio: List<AudioPartState> = emptyList()
 ) {
     val scaleKind: Scale get() = Scale.entries.firstOrNull { it.name == scale } ?: Scale.Minor
 
@@ -94,8 +112,9 @@ data class ProjectState(
             a
         }
         val drumSize = header + rows.size * rowSize
-        val out = FloatArray(drumSize + 1 + parts.sumOf { it.size })
-        out[0] = 2f
+        val mics = audio.take(MAX_AUDIO_PARTS)
+        val out = FloatArray(drumSize + 1 + parts.sumOf { it.size } + 1 + mics.size * 9)
+        out[0] = 3f
         out[1] = numSteps.toFloat()
         out[2] = rows.size.toFloat()
         out[3] = tempo
@@ -122,6 +141,18 @@ data class ProjectState(
         var o = drumSize
         out[o++] = parts.size.toFloat()
         for (a in parts) { a.copyInto(out, o); o += a.size }
+        out[o++] = mics.size.toFloat()
+        mics.forEachIndexed { i, m ->
+            out[o++] = if (m.file != null) (AUDIO_SAMPLE_BASE + i).toFloat() else -1f
+            out[o++] = m.lengthSteps.toFloat()
+            out[o++] = m.volume
+            out[o++] = m.pan
+            out[o++] = if (m.mute) 1f else 0f
+            out[o++] = if (m.solo) 1f else 0f
+            out[o++] = m.trimStart
+            out[o++] = m.trimEnd
+            out[o++] = m.nudge
+        }
         return out
     }
 

@@ -15,6 +15,7 @@ sealed interface Screen {
     data object Loop : Screen
     data class Keys(val part: Int) : Screen
     data class Sound(val part: Int) : Screen
+    data class Mic(val part: Int) : Screen
 }
 
 @Composable
@@ -24,11 +25,13 @@ fun AppRoot(vm: BeatViewModel) {
     val part = when (val s = screen) {
         is Screen.Keys -> s.part
         is Screen.Sound -> s.part
-        Screen.Loop -> -1
+        else -> -1
     }
+    val micPart = (screen as? Screen.Mic)?.part ?: -1
     // A part that was deleted (or undone away): go back to the loop.
-    LaunchedEffect(part, project.keys.size) {
+    LaunchedEffect(part, project.keys.size, micPart, project.audio.size) {
         if (part >= 0 && part >= project.keys.size) screen = Screen.Loop
+        if (micPart >= 0 && micPart >= project.audio.size) screen = Screen.Loop
     }
     BackHandler(enabled = screen != Screen.Loop) {
         screen = when (val s = screen) {
@@ -37,7 +40,8 @@ fun AppRoot(vm: BeatViewModel) {
         }
     }
     when (val s = screen) {
-        Screen.Loop -> SequencerScreen(vm, onOpenPart = { screen = Screen.Keys(it) })
+        Screen.Loop -> SequencerScreen(vm, onOpenPart = { screen = Screen.Keys(it) }, onOpenMic = { screen = Screen.Mic(it) })
+        is Screen.Mic -> MicScreen(vm, s.part, onBack = { screen = Screen.Loop })
         is Screen.Keys -> KeysScreen(vm, s.part, onBack = { screen = Screen.Loop }, onSound = { screen = Screen.Sound(s.part) })
         is Screen.Sound -> SoundScreen(vm, s.part, onBack = { screen = Screen.Keys(s.part) })
     }

@@ -43,4 +43,18 @@ object NativeEngine {
     external fun nativeSynthStrings(which: Int): Array<String>
     external fun nativeFactoryPatch(index: Int): FloatArray?
     external fun nativeTableShape(table: Int, pos: Float, points: Int): FloatArray?
+
+    // Mic recording
+    external fun nativeInputStart(): Boolean
+    external fun nativeInputStop()
+    external fun nativeInputLevel(): Float
+    external fun nativeSetClick(untilStep: Float)
+    external fun nativeLatencyTestStart(): Boolean
+    external fun nativeLatencyTestPoll(): FloatArray?
+    external fun nativeArmTake(startStep: Int, lengthSteps: Int)
+    external fun nativePollTake(offsetMs: Float): Int
+    external fun nativeCancelTake()
+    external fun nativeTakeOverview(points: Int): FloatArray?
+    external fun nativeTakeSeconds(): Float
+    external fun nativeKeepTake(slot: Int, path: String): Boolean
 }

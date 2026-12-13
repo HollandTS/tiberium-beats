@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatPaint
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Piano
 import androidx.compose.material.icons.filled.PlayArrow
@@ -84,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tiberiumbeats.model.Fill
 import app.tiberiumbeats.model.Kits
+import app.tiberiumbeats.model.MAX_AUDIO_PARTS
 import app.tiberiumbeats.model.MAX_KEYS_PARTS
 import app.tiberiumbeats.model.MAX_ROWS
 import app.tiberiumbeats.model.SynthInfo
@@ -94,7 +96,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit) {
+fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (Int) -> Unit) {
     val project by vm.project.collectAsState()
     val playing by vm.playing.collectAsState()
     val step by vm.currentStep.collectAsState()
@@ -194,8 +196,11 @@ fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit) {
                 PartsStrip(
                     names = project.keys.map { it.name },
                     muted = project.keys.map { it.mute },
-                    canAdd = project.keys.size < MAX_KEYS_PARTS,
+                    micNames = project.audio.map { if (it.file == null) "${it.name} (empty)" else it.name },
+                    micMuted = project.audio.map { it.mute },
+                    canAdd = project.keys.size < MAX_KEYS_PARTS || project.audio.size < MAX_AUDIO_PARTS,
                     onOpen = onOpenPart,
+                    onOpenMic = onOpenMic,
                     onAdd = { showAddPart = true }
                 )
                 if (pageCount > 1) {
@@ -264,14 +269,20 @@ fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit) {
     if (showMaster) MasterDialog(vm, project, onDismiss = { showMaster = false })
     if (showAbout) AboutDialog(onDismiss = { showAbout = false })
     if (showAddPart) AddPartDialog(
+        canKeys = project.keys.size < MAX_KEYS_PARTS,
+        canMic = project.audio.size < MAX_AUDIO_PARTS,
         onKeys = { sound -> showAddPart = false; val i = vm.addKeysPart(sound); if (i >= 0) onOpenPart(i) },
+        onMic = { showAddPart = false; val i = vm.addAudioPart(); if (i >= 0) onOpenMic(i) },
         onDismiss = { showAddPart = false }
     )
 }
 
 /** The parts of this loop: the drums (this screen) and keyboard parts. */
 @Composable
-private fun PartsStrip(names: List<String>, muted: List<Boolean>, canAdd: Boolean, onOpen: (Int) -> Unit, onAdd: () -> Unit) {
+private fun PartsStrip(
+    names: List<String>, muted: List<Boolean>, micNames: List<String>, micMuted: List<Boolean>, canAdd: Boolean,
+    onOpen: (Int) -> Unit, onOpenMic: (Int) -> Unit, onAdd: () -> Unit
+) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -283,34 +294,47 @@ private fun PartsStrip(names: List<String>, muted: List<Boolean>, canAdd: Boolea
                 leadingIcon = { Icon(Icons.Filled.Piano, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 label = { Text(if (muted[i]) "$n (muted)" else n, maxLines = 1) })
         }
+        micNames.forEachIndexed { i, n ->
+            FilterChip(selected = false, onClick = { onOpenMic(i) },
+                leadingIcon = { Icon(Icons.Filled.Mic, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                label = { Text(if (micMuted[i]) "$n (muted)" else n, maxLines = 1) })
+        }
         if (canAdd) AssistChip(onClick = onAdd, label = { Text("Add") },
             leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp)) })
     }
 }
 
 @Composable
-private fun AddPartDialog(onKeys: (Int) -> Unit, onDismiss: () -> Unit) {
+private fun AddPartDialog(canKeys: Boolean, canMic: Boolean, onKeys: (Int) -> Unit, onMic: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add to this loop") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Keyboard: pick a sound to start with. You can change it later.", color = TbColors.TextDim, fontSize = 13.sp)
-                Spacer(Modifier.height(4.dp))
-                SynthInfo.factoryNames.forEachIndexed { i, n ->
-                    if (i > 0) TextButton(onClick = { onKeys(i) }, modifier = Modifier.fillMaxWidth()) {
+                if (canMic) {
+                    TextButton(onClick = onMic, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Filled.Mic, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Record with the mic", modifier = Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (canKeys) {
+                    Text("Keyboard: pick a sound to start with. You can change it later.", color = TbColors.TextDim, fontSize = 13.sp)
+                    Spacer(Modifier.height(4.dp))
+                    SynthInfo.factoryNames.forEachIndexed { i, n ->
+                        if (i > 0) TextButton(onClick = { onKeys(i) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Filled.Piano, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(n, modifier = Modifier.weight(1f))
+                        }
+                    }
+                    TextButton(onClick = { onKeys(0) }, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Filled.Piano, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(n, modifier = Modifier.weight(1f))
+                        Text("Empty sound (build your own)", modifier = Modifier.weight(1f))
                     }
                 }
-                TextButton(onClick = { onKeys(0) }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Filled.Piano, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Empty sound (build your own)", modifier = Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("Mic recording comes in the next update.", color = TbColors.TextDim, fontSize = 13.sp)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
