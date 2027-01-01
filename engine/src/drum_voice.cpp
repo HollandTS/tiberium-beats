@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tb/drum_voice.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace tb {
