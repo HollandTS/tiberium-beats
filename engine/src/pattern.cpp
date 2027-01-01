@@ -88,6 +88,7 @@ std::vector<float> Pattern::encode() const {
     inserts(drumInserts);
     for (const KeysPart& k : keys) inserts(k.inserts);
     for (const AudioPart& a : audio) inserts(a.inserts);
+    for (const KeysPart& k : keys) d.push_back(static_cast<float>(k.instrument));
     return d;
 }
 
@@ -157,7 +158,7 @@ void Pattern::prepare() {
 bool Pattern::decode(const float* data, int size, Pattern& out) {
     if (!data || size < kHeaderSize) return false;
     const int version = static_cast<int>(data[0]);
-    if (version < 1 || version > 6) return false;
+    if (version < 1 || version > 7) return false;
     const int steps = static_cast<int>(data[1]);
     const int nRows = static_cast<int>(data[2]);
     if (steps < 1 || steps > kMaxSteps || nRows < 0 || nRows > kMaxRows) return false;
@@ -309,6 +310,14 @@ bool Pattern::decode(const float* data, int size, Pattern& out) {
         if (!readInserts(out.drumInserts)) return false;
         for (KeysPart& k : out.keys) if (!readInserts(k.inserts)) return false;
         for (AudioPart& a : out.audio) if (!readInserts(a.inserts)) return false;
+    }
+    if (version >= 7) {
+        const float* end = data + size;
+        if (end - p < static_cast<long>(out.keys.size())) return false;
+        for (KeysPart& k : out.keys) {
+            const float v = *p++;
+            k.instrument = std::isfinite(v) && v >= 0.0f && v < 100000.0f ? static_cast<int>(v) : -1;
+        }
     }
     out.prepare();
     return true;

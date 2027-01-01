@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "tb/dsp.h"
+#include "tb/sampler.h"
 #include "tb/wavetable.h"
 
 namespace tb {
@@ -97,6 +98,12 @@ public:
     void setPatch(const SynthPatch* patch) { patch_ = patch; }
     void setTempo(float bpm) { tempo_ = bpm > 1 ? bpm : 120.0f; }
     void setModWheel(float v) { modWheel_ = clampf(v, 0, 1); }
+    // sampled = the part plays a recorded instrument instead of the synth patch.
+    // inst may be null while it loads (then the part is silent).
+    void setInstrument(bool sampled, const Instrument* inst) {
+        if (sampled != sampled_) { kill(); sampled_ = sampled; }
+        sampler_.setInstrument(sampled ? inst : nullptr);
+    }
 
     void noteOn(int note, float velocity);
     void noteOff(int note);
@@ -109,6 +116,8 @@ public:
     int activeVoices() const;
 
 private:
+    bool sampled_ = false;
+    Sampler sampler_;
     struct Env {
         enum Stage : uint8_t { Off, Attack, Decay, Sustain, Release } stage = Off;
         float value = 0;

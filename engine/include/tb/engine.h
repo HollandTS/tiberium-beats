@@ -14,6 +14,7 @@
 #include "tb/drum_voice.h"
 #include "tb/master.h"
 #include "tb/pattern.h"
+#include "tb/sampler.h"
 #include "tb/synth.h"
 
 namespace tb {
@@ -52,6 +53,10 @@ public:
     void setPattern(const Pattern& p);
     Pattern pattern() const;
     void setSample(int id, std::shared_ptr<const SampleBuffer> sample);
+    // Loads a recorded instrument into slot 0..kMaxInstruments-1 (null clears it). Keyboard
+    // parts whose instrument number matches inst->id play it.
+    void setInstrument(int slot, std::shared_ptr<const Instrument> inst);
+    std::shared_ptr<const Instrument> instrument(int slot) const;
     std::shared_ptr<const SampleBuffer> sample(int id) const;
     void setMaster(const MasterSettings& m);
     MasterSettings master() const;
@@ -135,6 +140,8 @@ private:
     mutable std::mutex controlMutex_;
     std::unique_ptr<Pattern> ownedPattern_;
     std::array<std::shared_ptr<const SampleBuffer>, kMaxSamples> ownedSamples_{};
+    std::array<std::atomic<const Instrument*>, kMaxInstruments> instPtrs_{};
+    std::array<std::shared_ptr<const Instrument>, kMaxInstruments> ownedInst_{};
     struct Garbage { uint64_t stamp; std::function<void()> free; };
     std::vector<Garbage> garbage_;
     MasterSettings masterSettings_;
@@ -223,9 +230,11 @@ struct ExportResult {
 // Renders the whole song offline, with the same engine used for playback,
 // then matches loudness to the target. progress() gets 0..1 and may return
 // false to cancel.
+using InstrumentSet = std::array<std::shared_ptr<const Instrument>, kMaxInstruments>;
 ExportResult renderSong(const Pattern& pattern,
                         const std::array<std::shared_ptr<const SampleBuffer>, kMaxSamples>& samples,
                         const ExportOptions& opt,
-                        const std::function<bool(float)>& progress = {});
+                        const std::function<bool(float)>& progress = {},
+                        const InstrumentSet& instruments = {});
 
 }  // namespace tb

@@ -10,6 +10,10 @@ plugins {
 val keystorePath: String? = System.getenv("TB_KEYSTORE_PATH")
 
 android {
+    // Instrument recordings are already compressed (OGG) and are read straight from the APK.
+    androidResources {
+        noCompress.add("ogg")
+    }
     namespace = "app.tiberiumbeats"
     compileSdk = 35
 

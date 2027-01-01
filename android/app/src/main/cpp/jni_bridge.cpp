@@ -5,6 +5,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <cmath>
+#include <algorithm>
+#include <mutex>
 
 #include "audio_stream.h"
 #include "tb/engine.h"
@@ -73,6 +76,66 @@ TB_JNI(void, nativeTrackMeters)(JNIEnv* env, jobject, jfloatArray out) {
     if (out && env->GetArrayLength(out) >= n) env->SetFloatArrayRegion(out, 0, n, v);
 }
 
+// ------------------------------------------------------------------ recorded instruments
+
+namespace {
+std::mutex gInstMutex;
+std::shared_ptr<tb::Instrument> gPending[tb::kMaxInstruments];
+
+int16_t toPcm16(float v) {
+    v = std::max(-1.0f, std::min(1.0f, v));
+    return static_cast<int16_t>(std::lround(v * 32767.0f));
+}
+}  // namespace
+
+// Starts building an instrument for slot; add its notes with nativeInstrumentZone, then commit.
+TB_JNI(void, nativeInstrumentBegin)(JNIEnv*, jobject, jint slot, jint id, jfloat release, jfloat gain) {
+    if (slot < 0 || slot >= tb::kMaxInstruments) return;
+    std::lock_guard<std::mutex> lock(gInstMutex);
+    auto inst = std::make_shared<tb::Instrument>();
+    inst->id = id;
+    inst->release = std::max(0.01f, std::min(5.0f, release));
+    inst->gain = std::max(0.0f, std::min(4.0f, gain));
+    gPending[slot] = inst;
+}
+
+TB_JNI(void, nativeInstrumentZone)(JNIEnv* env, jobject, jint slot, jint key, jfloat sampleRate,
+                                    jfloatArray left, jfloatArray right) {
+    if (slot < 0 || slot >= tb::kMaxInstruments || !left) return;
+    std::lock_guard<std::mutex> lock(gInstMutex);
+    auto& inst = gPending[slot];
+    if (!inst) return;
+    tb::InstrumentZone z;
+    z.key = std::max(0, std::min(127, static_cast<int>(key)));
+    z.sampleRate = sampleRate > 1000.0f ? sampleRate : 44100.0f;
+    std::vector<float> l = toVector(env, left);
+    std::vector<float> r = right ? toVector(env, right) : std::vector<float>{};
+    z.left.resize(l.size());
+    for (size_t i = 0; i < l.size(); ++i) z.left[i] = toPcm16(l[i]);
+    if (r.size() == l.size()) {
+        z.right.resize(r.size());
+        for (size_t i = 0; i < r.size(); ++i) z.right[i] = toPcm16(r[i]);
+    }
+    inst->zones.push_back(std::move(z));
+}
+
+TB_JNI(jboolean, nativeInstrumentCommit)(JNIEnv*, jobject, jint slot) {
+    if (slot < 0 || slot >= tb::kMaxInstruments) return JNI_FALSE;
+    std::shared_ptr<tb::Instrument> inst;
+    {
+        std::lock_guard<std::mutex> lock(gInstMutex);
+        inst = std::move(gPending[slot]);
+    }
+    if (!inst || inst->zones.empty()) return JNI_FALSE;
+    std::sort(inst->zones.begin(), inst->zones.end(), [](const tb::InstrumentZone& a, const tb::InstrumentZone& b) { return a.key < b.key; });
+    host().engine()->setInstrument(slot, inst);
+    return JNI_TRUE;
+}
+
+TB_JNI(void, nativeClearInstrument)(JNIEnv*, jobject, jint slot) {
+    host().engine()->setInstrument(slot, nullptr);
+}
+
 TB_JNI(void, nativeSetSample)(JNIEnv* env, jobject, jint id, jfloatArray left, jfloatArray right,
                                jfloat sampleRate) {
     auto s = std::make_shared<tb::SampleBuffer>();
@@ -104,6 +167,8 @@ static jfloatArray exportPattern(JNIEnv* env, const tb::Pattern& p, jint bars, j
     auto e = host().engine();
     std::array<std::shared_ptr<const tb::SampleBuffer>, tb::kMaxSamples> samples{};
     for (int i = 0; i < tb::kMaxSamples; ++i) samples[i] = e->sample(i);
+    tb::InstrumentSet instruments{};
+    for (int i = 0; i < tb::kMaxInstruments; ++i) instruments[static_cast<size_t>(i)] = e->instrument(i);
 
     tb::ExportOptions opt;
     opt.sampleRate = static_cast<float>(sampleRate);
@@ -125,7 +190,7 @@ static jfloatArray exportPattern(JNIEnv* env, const tb::Pattern& p, jint bars, j
         return keep == JNI_TRUE;
     };
 
-    tb::ExportResult r = tb::renderSong(p, samples, opt, cb);
+    tb::ExportResult r = tb::renderSong(p, samples, opt, cb, instruments);
     if (r.cancelled || r.left.empty()) return nullptr;
 
     const char* cpath = env->GetStringUTFChars(path, nullptr);

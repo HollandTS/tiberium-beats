@@ -88,6 +88,7 @@ static std::vector<float> olderEncoding(const Pattern& p, int version) {
     }
     std::vector<float> rest(e.begin() + Pattern::kHeaderSize + nRows * Pattern::kRowSize, e.end());
     // rest = [keys..., audio..., lanes..., mixer...]; drop what the old version lacks (only empty parts are supported here)
+    if (version <= 6) for (size_t i = 0; i < p.keys.size(); ++i) rest.pop_back();   // instruments
     if (version <= 5) for (size_t i = 0; i < 3 + p.keys.size() + p.audio.size(); ++i) rest.pop_back();
     if (version <= 3) rest.pop_back();   // lane count
     if (version <= 2) rest.pop_back();   // audio count
@@ -620,6 +621,101 @@ static void testTrackEffects() {
     }
 }
 
+// A test instrument: a sine per zone at the zone's own pitch.
+static std::shared_ptr<Instrument> makeSineInstrument(int id, std::vector<int> keys, float seconds = 1.0f) {
+    auto inst = std::make_shared<Instrument>();
+    inst->id = id;
+    inst->release = 0.1f;
+    for (int k : keys) {
+        InstrumentZone z;
+        z.key = k;
+        z.sampleRate = 44100.0f;
+        const int n = static_cast<int>(seconds * z.sampleRate);
+        const double hz = 440.0 * std::pow(2.0, (k - 69) / 12.0);
+        z.left.resize(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) z.left[static_cast<size_t>(i)] = static_cast<int16_t>(20000.0 * std::sin(2 * kPi * hz * i / z.sampleRate));
+        inst->zones.push_back(std::move(z));
+    }
+    return inst;
+}
+
+// Zero crossings per second / 2 = the pitch.
+static double pitchOf(const std::vector<float>& x, float sr, int from, int to) {
+    int c = 0;
+    for (int i = from + 1; i < to; ++i) if ((x[static_cast<size_t>(i - 1)] < 0) != (x[static_cast<size_t>(i)] < 0)) ++c;
+    return c / 2.0 / ((to - from) / static_cast<double>(sr));
+}
+
+static void testInstruments() {
+    std::printf("recorded instruments\n");
+    const float sr = 48000.0f;
+    auto inst = makeSineInstrument(7, {48, 60, 72});
+    CHECK(inst->nearest(61)->key == 60 && inst->nearest(66)->key == 72 && inst->nearest(54)->key == 60 && inst->nearest(10)->key == 48,
+          "nearest zone");
+    // Codec keeps the instrument number.
+    Pattern p;
+    p.numSteps = 16;
+    KeysPart k;
+    k.instrument = 7;
+    k.lengthSteps = 16;
+    k.notes.push_back(Note{0, 8, 62, 1.0f});
+    p.keys.push_back(k);
+    std::vector<float> enc = p.encode();
+    Pattern d;
+    CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), d) && d.keys.size() == 1 && d.keys[0].instrument == 7, "instrument kept");
+    std::vector<float> v6 = olderEncoding(p, 6);
+    CHECK(Pattern::decode(v6.data(), static_cast<int>(v6.size()), d) && d.keys[0].instrument == -1, "v6 loads with the synth");
+    // It plays the note at the right pitch (D4, from the C4 zone).
+    Engine e(sr, 512);
+    e.setInstrument(0, inst);
+    e.setPattern(p);
+    e.play();
+    auto out = renderMono(e, 24000, 256);
+    const double hz = pitchOf(out, sr, 2000, 20000);
+    const double want = 440.0 * std::pow(2.0, (62 - 69) / 12.0);
+    CHECK(std::abs(hz - want) < 3.0, "pitch %.1f Hz, want %.1f", hz, want);
+    float pk = 0;
+    for (float x : out) pk = std::max(pk, std::abs(x));
+    CHECK(pk > 0.05f && pk < 2.0f, "level %.3f", pk);
+    // Note off (step 8 = 0.5 s at 120 BPM... 8 steps = 1 s) then it dies away.
+    auto tail = renderMono(e, 24000, 256);   // 0.5..1.0 s, note still on
+    auto after = renderMono(e, 24000, 256);  // 1.0..1.5 s: released after step 8
+    float late = 0;
+    for (size_t i = 12000; i < after.size(); ++i) late = std::max(late, std::abs(after[i]));
+    CHECK(late < 0.01f, "released note died away (%.4f)", late);
+    // A part asking for an instrument that is not loaded is silent, not the synth.
+    Engine e2(sr, 512);
+    Pattern q = p;
+    q.keys[0].instrument = 99;
+    e2.setPattern(q);
+    e2.play();
+    auto silent = renderMono(e2, 12000, 256);
+    float s2 = 0;
+    for (float x : silent) s2 = std::max(s2, std::abs(x));
+    CHECK(s2 < 1e-5f, "missing instrument is silent (%.5f)", s2);
+    // Swapping the instrument while notes play is safe.
+    e.setInstrument(0, makeSineInstrument(7, {60}));
+    auto swapped = renderMono(e, 4096, 256);
+    bool ok = true;
+    for (float x : swapped) ok = ok && std::isfinite(x);
+    CHECK(ok, "swap stays clean");
+    e.setInstrument(0, nullptr);
+    renderMono(e, 2048, 256);
+    e.collectGarbage();
+    // Export gets the instrument too.
+    ExportOptions opt;
+    opt.sampleRate = 44100.0f;
+    opt.bars = 1;
+    opt.normalize = false;
+    InstrumentSet set{};
+    set[0] = inst;
+    std::array<std::shared_ptr<const SampleBuffer>, kMaxSamples> none{};
+    ExportResult r = renderSong(p, none, opt, {}, set);
+    float ep = 0;
+    for (float x : r.left) ep = std::max(ep, std::abs(x));
+    CHECK(ep > 0.02f, "export plays the instrument (%.3f)", ep);
+}
+
 static void testSamples() {
     std::printf("sample rows\n");
     const float sr = 48000.0f;
@@ -850,6 +946,7 @@ int main() {
     testFxLanes();
     testRollsAndNudge();
     testTrackEffects();
+    testInstruments();
     testFills();
     testWav();
     testTiming();

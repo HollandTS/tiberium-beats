@@ -164,7 +164,8 @@ data class KeysPartState(
     val mute: Boolean = false,
     val solo: Boolean = false,
     val notes: List<NoteState> = emptyList(),
-    val inserts: List<InsertState> = emptyList()
+    val inserts: List<InsertState> = emptyList(),
+    val instrument: String? = null   // a recorded instrument (Instruments.key), or null for the synth
 )
 
 private val NOTE_NAMES = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")

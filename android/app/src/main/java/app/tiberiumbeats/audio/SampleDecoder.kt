@@ -14,10 +14,16 @@ class DecodedSample(val left: FloatArray, val right: FloatArray?, val sampleRate
 object SampleDecoder {
     private const val MAX_SECONDS = 30
 
-    fun decode(file: File): DecodedSample {
+    fun decode(file: File): DecodedSample = decodeWith(MAX_SECONDS.toFloat()) { it.setDataSource(file.absolutePath) }
+
+    /** Decodes a file in the app's assets (stored uncompressed), keeping at most [maxSeconds]. */
+    fun decodeAsset(assets: android.content.res.AssetManager, path: String, maxSeconds: Float): DecodedSample =
+        assets.openFd(path).use { fd -> decodeWith(maxSeconds) { it.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length) } }
+
+    private fun decodeWith(maxSeconds: Float, source: (MediaExtractor) -> Unit): DecodedSample {
         val ex = MediaExtractor()
         try {
-            ex.setDataSource(file.absolutePath)
+            source(ex)
             var track = -1
             var format: MediaFormat? = null
             for (i in 0 until ex.trackCount) {
@@ -90,7 +96,7 @@ object SampleDecoder {
                             }
                             codec.releaseOutputBuffer(outIdx, false)
                             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
-                            if (left.size > MAX_SECONDS * sampleRate) outputDone = true
+                            if (left.size > maxSeconds * sampleRate) outputDone = true
                         }
                     }
                 }

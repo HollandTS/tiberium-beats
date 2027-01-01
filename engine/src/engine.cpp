@@ -134,6 +134,24 @@ void Engine::setSample(int id, std::shared_ptr<const SampleBuffer> sample) {
     collectGarbage();
 }
 
+void Engine::setInstrument(int slot, std::shared_ptr<const Instrument> inst) {
+    if (slot < 0 || slot >= kMaxInstruments) return;
+    {
+        std::lock_guard<std::mutex> lock(controlMutex_);
+        auto old = ownedInst_[static_cast<size_t>(slot)];
+        ownedInst_[static_cast<size_t>(slot)] = std::move(inst);
+        instPtrs_[static_cast<size_t>(slot)].store(ownedInst_[static_cast<size_t>(slot)].get(), std::memory_order_release);
+        if (old) retire([old]() mutable { old.reset(); });
+    }
+    collectGarbage();
+}
+
+std::shared_ptr<const Instrument> Engine::instrument(int slot) const {
+    if (slot < 0 || slot >= kMaxInstruments) return nullptr;
+    std::lock_guard<std::mutex> lock(controlMutex_);
+    return ownedInst_[static_cast<size_t>(slot)];
+}
+
 std::shared_ptr<const SampleBuffer> Engine::sample(int id) const {
     if (id < 0 || id >= kMaxSamples) return nullptr;
     std::lock_guard<std::mutex> lock(controlMutex_);
@@ -434,10 +452,17 @@ void Engine::syncParts(const Pattern* p, bool playing) {
     for (int i = 0; i < kMaxKeysParts; ++i) {
         PartState& st = parts_[i];
         if (i >= nk) {
-            if (st.used) { synths_[i].setPatch(nullptr); synths_[i].prepare(sr_); st = PartState{}; }
+            if (st.used) { synths_[i].setInstrument(false, nullptr); synths_[i].setPatch(nullptr); synths_[i].prepare(sr_); st = PartState{}; }
             continue;
         }
         const KeysPart& kp = p->keys[i];
+        const Instrument* inst = nullptr;
+        if (kp.instrument >= 0)
+            for (auto& a : instPtrs_) {
+                const Instrument* x = a.load(std::memory_order_acquire);
+                if (x && x->id == kp.instrument) { inst = x; break; }
+            }
+        synths_[i].setInstrument(kp.instrument >= 0, inst);
         synths_[i].setPatch(&kp.patch);
         synths_[i].setTempo(p->tempo);
         st.used = true;
@@ -642,7 +667,8 @@ void Engine::render(float* left, float* right, int frames) {
 ExportResult renderSong(const Pattern& pattern,
                         const std::array<std::shared_ptr<const SampleBuffer>, kMaxSamples>& samples,
                         const ExportOptions& opt,
-                        const std::function<bool(float)>& progress) {
+                        const std::function<bool(float)>& progress,
+                        const InstrumentSet& instruments) {
     ExportResult out;
     const float sr = opt.sampleRate;
     const double stepsPerSecond = clampf(pattern.tempo, 40.0f, 300.0f) / 60.0 * 4.0;
@@ -662,6 +688,8 @@ ExportResult renderSong(const Pattern& pattern,
         e.setPattern(p);
         for (int i = 0; i < kMaxSamples; ++i)
             if (samples[i]) e.setSample(i, samples[i]);
+        for (int i = 0; i < kMaxInstruments; ++i)
+            if (instruments[static_cast<size_t>(i)]) e.setInstrument(i, instruments[static_cast<size_t>(i)]);
         MasterSettings m = opt.master;
         m.inputGainDb = gainDb;
         e.setMaster(m);

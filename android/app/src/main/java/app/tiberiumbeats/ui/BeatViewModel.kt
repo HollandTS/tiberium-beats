@@ -75,6 +75,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+import app.tiberiumbeats.model.Instruments
 import java.io.File
 
 /** What the mic screen is doing. */
@@ -1009,10 +1011,60 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun pushToEngine(p: ProjectState) {
         syncSamples(p)
+        syncInstruments(p)
         if (_songMode.value && !p.song.isEmpty) NativeEngine.nativeSetSong(p.encodeSong())
         else NativeEngine.nativeSetPattern(p.encode())
         NativeEngine.nativeSetMaster(p.glue, p.punch, p.air, if (p.monoBass) 120f else 0f)
     }
+
+    // ------------------------------------------------------------ recorded instruments
+
+    private val instSlots = arrayOfNulls<String>(8)            // instrument key in each engine slot
+    @Volatile private var instWanted: List<String> = emptyList()
+    private val instMutex = kotlinx.coroutines.sync.Mutex()
+    private val _instLoading = MutableStateFlow<Set<String>>(emptySet())
+    /** Instruments that are still being read from the app (their parts are silent until then). */
+    val instrumentsLoading: StateFlow<Set<String>> = _instLoading.asStateFlow()
+
+    /** Loads the instruments that the keyboard parts use, and unloads the rest. */
+    private fun syncInstruments(p: ProjectState) {
+        val wanted = p.keys.mapNotNull { it.instrument }.filter { Instruments.byKey(it) != null }.distinct().take(instSlots.size)
+        if (wanted == instWanted) return
+        instWanted = wanted
+        viewModelScope.launch(Dispatchers.IO) {
+            instMutex.withLock {
+                val now = instWanted
+                for (i in instSlots.indices) {
+                    if (instSlots[i] != null && instSlots[i] !in now) {
+                        NativeEngine.nativeClearInstrument(i)
+                        instSlots[i] = null
+                    }
+                }
+                for (key in now) {
+                    if (key in instSlots) continue
+                    val slot = instSlots.indexOfFirst { it == null }
+                    if (slot < 0) break
+                    val def = Instruments.byKey(key) ?: continue
+                    _instLoading.value = _instLoading.value + key
+                    try {
+                        NativeEngine.nativeInstrumentBegin(slot, def.id, def.release, def.gain)
+                        val assets = getApplication<Application>().assets
+                        for (note in def.notes) {
+                            val d = runCatching { SampleDecoder.decodeAsset(assets, def.file(note), 5f) }.getOrNull() ?: continue
+                            NativeEngine.nativeInstrumentZone(slot, note, d.sampleRate, d.left, d.right)
+                        }
+                        if (NativeEngine.nativeInstrumentCommit(slot)) instSlots[slot] = key
+                        else _message.value = "Could not load ${def.name}"
+                    } finally {
+                        _instLoading.value = _instLoading.value - key
+                    }
+                }
+            }
+        }
+    }
+
+    /** Switches a keyboard part between the synth (null) and a recorded instrument. */
+    fun setPartInstrument(part: Int, key: String?) = editPart(part) { it.copy(instrument = key) }
 
     /** Makes sure each sample row's file and each mic take is loaded into its engine slot. */
     private fun syncSamples(p: ProjectState) {

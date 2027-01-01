@@ -64,6 +64,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import app.tiberiumbeats.model.Instruments
 import app.tiberiumbeats.model.Scale
 import app.tiberiumbeats.model.loopCount
 import app.tiberiumbeats.model.loopName
@@ -94,6 +100,9 @@ fun KeysScreen(vm: BeatViewModel, partIndex: Int, onBack: () -> Unit, onSound: (
     var showScale by remember { mutableStateOf(false) }
     var showMix by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var pickSound by remember { mutableStateOf(false) }
+    val loadingInst by vm.instrumentsLoading.collectAsState()
+    val inst = Instruments.byKey(part.instrument)
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     DisposableEffect(partIndex) {
@@ -101,10 +110,17 @@ fun KeysScreen(vm: BeatViewModel, partIndex: Int, onBack: () -> Unit, onSound: (
     }
 
     val actions: @Composable RowScope.() -> Unit = {
-        TextButton(onClick = onSound) {
+        TextButton(onClick = { pickSound = true }) {
             Icon(Icons.Filled.Tune, contentDescription = null)
             Spacer(Modifier.width(4.dp))
-            Text("Sound")
+            Text(
+                when {
+                    inst == null -> "Synth"
+                    inst.key in loadingInst -> "Loading…"
+                    else -> inst.name
+                },
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp)
+            )
         }
         IconButton(onClick = vm::undo, enabled = canUndo) {
             Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
@@ -267,6 +283,12 @@ fun KeysScreen(vm: BeatViewModel, partIndex: Int, onBack: () -> Unit, onSound: (
         },
         confirmButton = { TextButton(onClick = { showMix = false }) { Text("Done") } }
     )
+    if (pickSound) InstrumentDialog(
+        current = part.instrument,
+        onSynth = { pickSound = false; vm.setPartInstrument(partIndex, null); onSound() },
+        onPick = { vm.setPartInstrument(partIndex, it) },
+        onDismiss = { pickSound = false }
+    )
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
         title = { Text("Delete ${part.name}?") },
@@ -325,6 +347,49 @@ fun ScaleDialog(root: Int, scale: Scale, onChange: (Int, Scale) -> Unit, onDismi
                         FilterChip(selected = s == scale, onClick = { onChange(root, s) }, label = { Text(s.label) })
                     }
                 }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
+}
+
+/** Picks the sound of a keyboard part: the synth (your own sound) or a recorded instrument. */
+@Composable
+private fun InstrumentDialog(current: String?, onSynth: () -> Unit, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sound") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(if (current == null) TbColors.TiberiumDim.copy(alpha = 0.4f) else TbColors.Surface)
+                        .clickable(onClick = onSynth).padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Synth", fontWeight = FontWeight.SemiBold)
+                        Text("Make your own sound in the sound designer", fontSize = 12.sp, color = TbColors.TextDim)
+                    }
+                    Icon(Icons.Filled.Tune, contentDescription = null, tint = TbColors.TextDim)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Recorded instruments. Tap one, then play the keys to hear it.", fontSize = 12.sp, color = TbColors.TextDim)
+                Instruments.byCategory.forEach { (cat, list) ->
+                    Text(cat, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TbColors.Tiberium,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+                    list.forEach { d ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                .background(if (d.key == current) TbColors.TiberiumDim.copy(alpha = 0.4f) else Color.Transparent)
+                                .clickable { onPick(d.key) }.padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Text(if (d.key == current) "✓ ${d.name}" else d.name, fontSize = 15.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(Instruments.CREDIT, fontSize = 11.sp, color = TbColors.TextDim)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }

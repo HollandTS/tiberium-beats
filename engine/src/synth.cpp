@@ -286,6 +286,7 @@ Synth::Env::Coefs Synth::Env::coefs(float a, float d, float s, float r, float sr
 
 void Synth::prepare(float sampleRate) {
     sr_ = sampleRate > 1000 ? sampleRate : 48000.0f;
+    sampler_.prepare(sr_);
     builtinTables();   // make sure the tables exist before audio starts
     for (auto& v : voices_) v = Voice{};
     numHeld_ = 0;
@@ -295,7 +296,7 @@ void Synth::prepare(float sampleRate) {
 }
 
 int Synth::activeVoices() const {
-    int n = 0;
+    int n = sampler_.activeVoices();
     for (const auto& v : voices_)
         if (v.active && !v.fading) ++n;
     return n;
@@ -367,6 +368,7 @@ void Synth::startVoice(Voice& v, int note, float velocity, bool glideFrom) {
 }
 
 void Synth::noteOn(int note, float velocity) {
+    if (sampled_) { sampler_.noteOn(note, velocity); return; }
     if (!patch_) return;
     const SynthPatch& P = *patch_;
     // Remember held notes (newest last) for mono and legato.
@@ -423,6 +425,7 @@ void Synth::noteOn(int note, float velocity) {
 }
 
 void Synth::noteOff(int note) {
+    sampler_.noteOff(note);
     int k = 0;
     for (int i = 0; i < numHeld_; ++i)
         if (held_[i] != note) held_[k++] = held_[i];
@@ -452,6 +455,7 @@ void Synth::noteOff(int note) {
 }
 
 void Synth::allNotesOff() {
+    sampler_.allNotesOff();
     numHeld_ = 0;
     for (auto& v : voices_) {
         if (v.active && !v.fading) {
@@ -462,13 +466,16 @@ void Synth::allNotesOff() {
 }
 
 void Synth::kill() {
+    sampler_.kill();
     numHeld_ = 0;
     for (auto& v : voices_)
         if (v.active) v.fading = true;
 }
 
 void Synth::render(float* left, float* right, int frames) {
-    if (!patch_ || frames <= 0) return;
+    if (frames <= 0) return;
+    sampler_.render(left, right, frames);   // also lets notes fade after switching back to the synth
+    if (sampled_ || !patch_) return;
     for (auto& v : voices_)
         if (v.active) renderVoice(v, left, right, frames);
     for (int i = 0; i < 4; ++i) {

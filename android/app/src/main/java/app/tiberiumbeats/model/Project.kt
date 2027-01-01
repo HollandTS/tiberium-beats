@@ -142,9 +142,10 @@ data class ProjectState(
         val micIns = mics.map { it.inserts.take(MAX_INSERTS) }
         val drumIns = drumInserts.take(MAX_INSERTS)
         val insSize = 2 + INSERT_PARAMS
-        val mixSize = 2 + (1 + drumIns.size * insSize) + keysIns.sumOf { 1 + it.size * insSize } + micIns.sumOf { 1 + it.size * insSize }
+        val mixSize = 2 + (1 + drumIns.size * insSize) + keysIns.sumOf { 1 + it.size * insSize } + micIns.sumOf { 1 + it.size * insSize } +
+            keysIns.size
         val out = FloatArray(drumSize + 1 + parts.sumOf { it.size } + 1 + mics.size * 9 + 1 + lanes.size * laneSize + mixSize)
-        out[0] = 6f
+        out[0] = 7f
         out[1] = numSteps.toFloat()
         out[2] = rows.size.toFloat()
         out[3] = tempo
@@ -207,6 +208,7 @@ data class ProjectState(
         inserts(drumIns)
         keysIns.forEach { inserts(it) }
         micIns.forEach { inserts(it) }
+        keys.take(MAX_KEYS_PARTS).forEach { out[o++] = (Instruments.byKey(it.instrument)?.id ?: -1).toFloat() }
         return out
     }
 

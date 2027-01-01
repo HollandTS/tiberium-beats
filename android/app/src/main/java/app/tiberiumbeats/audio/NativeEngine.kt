@@ -50,6 +50,12 @@ object NativeEngine {
     external fun nativeFactoryPatch(index: Int): FloatArray?
     external fun nativeTableShape(table: Int, pos: Float, points: Int): FloatArray?
 
+    // Recorded instruments: begin, add each note's recording, then commit.
+    external fun nativeInstrumentBegin(slot: Int, id: Int, release: Float, gain: Float)
+    external fun nativeInstrumentZone(slot: Int, key: Int, sampleRate: Float, left: FloatArray, right: FloatArray?)
+    external fun nativeInstrumentCommit(slot: Int): Boolean
+    external fun nativeClearInstrument(slot: Int)
+
     // Song
     external fun nativeSetSong(data: FloatArray): Boolean
     external fun nativeExportSong(

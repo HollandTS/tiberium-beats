@@ -17,7 +17,8 @@ add_library(tb_engine STATIC
     src/recorder.cpp
     src/song.cpp
     src/fx_lanes.cpp
-    src/inserts.cpp)
+    src/inserts.cpp
+    src/sampler.cpp)
 target_include_directories(tb_engine PUBLIC include)
 if(NOT MSVC)
     target_compile_options(tb_engine PRIVATE -Wall -Wextra -O2)

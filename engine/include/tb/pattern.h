@@ -59,6 +59,7 @@ struct KeysPart {
     bool solo = false;
     std::vector<Note> notes;
     std::vector<InsertSlot> inserts;   // track effects, up to kMaxInserts
+    int instrument = -1;           // a recorded instrument (Engine::setInstrument) instead of the patch
 
     // Filled by Pattern::prepare(): note on/off events sorted by time.
     struct Event { float pos; int pitch; float velocity; bool on; };
@@ -126,7 +127,8 @@ struct Pattern {
     // Version 6 adds, after the lanes: [drumVolume, drumPan, numDrumInserts, inserts...,
     //   then for each keyboard part: numInserts, inserts..., then for each audio part:
     //   numInserts, inserts...], an insert being (type, enabled, kInsertParams settings).
-    static constexpr int kVersion = 6;
+    // Version 7 adds, at the end, each keyboard part's instrument (-1 = the synth).
+    static constexpr int kVersion = 7;
     static constexpr int kInsertSize = 2 + kInsertParams;
     static constexpr int kRowSizeV4 = 10 + kMaxSteps * 2;
     static constexpr int kLaneSize = 2 + kFxParams + kMaxSteps;
