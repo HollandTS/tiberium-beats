@@ -36,6 +36,9 @@ import app.tiberiumbeats.model.Starters
 import app.tiberiumbeats.model.StepState
 import app.tiberiumbeats.model.filled
 import app.tiberiumbeats.model.ClipState
+import app.tiberiumbeats.model.FxLaneState
+import app.tiberiumbeats.model.FxPresets
+import app.tiberiumbeats.model.MAX_FX_LANES
 import app.tiberiumbeats.model.LoopState
 import app.tiberiumbeats.model.MAX_LOOPS
 import app.tiberiumbeats.model.MAX_SONG_BARS
@@ -495,6 +498,81 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopRecording() { _recording.value = false; recordStarts.clear() }
+
+    // ------------------------------------------------------------ FX lanes on the drums
+
+    private fun editLane(lane: Int, keepUndo: Boolean = true, change: (FxLaneState) -> FxLaneState) = edit(keepUndo) { p ->
+        if (lane !in p.fxLanes.indices) p
+        else p.copy(fxLanes = p.fxLanes.toMutableList().also { it[lane] = change(it[lane]) })
+    }
+
+    /** Adds a lane with a preset. Returns its index, or -1 if there is no room. */
+    fun addFxLane(preset: String): Int {
+        if (_project.value.fxLanes.size >= MAX_FX_LANES) return -1
+        edit { it.copy(fxLanes = it.fxLanes + FxPresets.lane(preset)) }
+        return _project.value.fxLanes.size - 1
+    }
+
+    /** Puts a ready-made FX pattern on this loop. It takes the place of the lanes that were there. */
+    fun useFxPattern(name: String) = edit { p -> p.copy(fxLanes = FxPresets.pattern(name, p.numSteps)) }
+
+    fun removeFxLane(lane: Int) = edit { p ->
+        if (lane !in p.fxLanes.indices) p else p.copy(fxLanes = p.fxLanes.toMutableList().also { it.removeAt(lane) })
+    }
+
+    fun moveFxLane(lane: Int, by: Int) = edit { p ->
+        val to = lane + by
+        if (lane !in p.fxLanes.indices || to !in p.fxLanes.indices) p
+        else p.copy(fxLanes = p.fxLanes.toMutableList().also { val x = it.removeAt(lane); it.add(to, x) })
+    }
+
+    fun toggleFxStep(lane: Int, step: Int) = editLane(lane) { l -> l.withStep(step, if (l.step(step) > 0f) 0f else 1f) }
+    fun paintFxStep(lane: Int, step: Int, on: Boolean) = editLane(lane, false) { l ->
+        if ((l.step(step) > 0f) == on) l else l.withStep(step, if (on) 1f else 0f)
+    }
+    fun setFxStep(lane: Int, step: Int, v: Float) = editLane(lane) { it.withStep(step, v) }
+
+    fun fillFxLane(lane: Int, fill: Fill) = editLane(lane) { l ->
+        val n = _project.value.numSteps
+        var out = l
+        for (s in 0 until n) {
+            val cur = l.step(s)
+            val on = when (fill) {
+                Fill.Every1 -> true
+                Fill.Every2 -> s % 2 == 0
+                Fill.Every4 -> s % 4 == 0
+                Fill.Every8 -> s % 8 == 0
+                Fill.Offbeats -> s % 4 == 2
+                Fill.Clear -> false
+                Fill.Invert -> cur <= 0f
+            }
+            out = out.withStep(s, if (on) (if (cur > 0f && fill != Fill.Invert) cur else 1f) else 0f)
+        }
+        out
+    }
+
+    /** The last beat of every bar: the classic place for a fill. */
+    fun fillFxLaneLastBeat(lane: Int) = editLane(lane) { l ->
+        var out = l
+        for (s in 0 until _project.value.numSteps) out = out.withStep(s, if (s % 16 >= 12) 1f else 0f)
+        out
+    }
+
+    /** Slider moves skip undo; call markUndoPoint() when a drag starts. */
+    fun setFxParam(lane: Int, index: Int, value: Float) = editLane(lane, false) { l ->
+        val ps = l.params.toMutableList()
+        while (ps.size < 6) ps.add(0f)
+        ps[index] = value
+        l.copy(params = ps)
+    }
+
+    /** Changes a lane's effect to another preset. Its painted steps stay. */
+    fun setFxPreset(lane: Int, preset: String) = editLane(lane) { l ->
+        val fresh = FxPresets.lane(preset)
+        fresh.copy(steps = l.steps, enabled = l.enabled)
+    }
+
+    fun toggleFxLane(lane: Int) = editLane(lane) { it.copy(enabled = !it.enabled) }
 
     // ------------------------------------------------------------ loops
 

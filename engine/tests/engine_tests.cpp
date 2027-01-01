@@ -79,7 +79,7 @@ static void testPatternCodec() {
     p.rows[2].pan = -0.5f;
     p.rows[1].steps[3].probability = 0.25f;
     std::vector<float> enc = p.encode();
-    CHECK(static_cast<int>(enc.size()) == Pattern::kHeaderSize + 4 * Pattern::kRowSize + 2, "size %zu", enc.size());
+    CHECK(static_cast<int>(enc.size()) == Pattern::kHeaderSize + 4 * Pattern::kRowSize + 3, "size %zu", enc.size());
     Pattern q;
     CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), q), "decode failed");
     CHECK(q.rows.size() == p.rows.size(), "rows");
@@ -235,11 +235,11 @@ static void testAudioParts() {
         }
         CHECK(!Pattern::decode(enc.data(), static_cast<int>(enc.size()) - 2, d), "truncated audio refused");
         std::vector<float> bad = enc;
-        bad[bad.size() - 9] = 999.0f;  // sample id out of range
+        bad[bad.size() - 10] = 999.0f;  // sample id out of range
         CHECK(Pattern::decode(bad.data(), static_cast<int>(bad.size()), d) && d.audio[0].sampleId == -1,
               "bad sample id made safe");
         std::vector<float> v2 = makeStarterPattern(0).encode();
-        v2[0] = 2; v2.pop_back();
+        v2[0] = 2; v2.pop_back(); v2.pop_back();
         CHECK(Pattern::decode(v2.data(), static_cast<int>(v2.size()), d) && d.audio.empty(), "v2 loads");
     }
     // A take plays in time with the loop, at any block size, and loops with its part.
@@ -409,6 +409,55 @@ static void testSong() {
     CHECK(on.size() >= 3, "song notes %zu", on.size());
 }
 
+static void testFxLanes() {
+    std::printf("fx lanes in the engine\n");
+    const float sr = 48000.0f;
+    // Codec round trip, and version 3 data still loads.
+    Pattern p = singleHit(SoundType::Kick, 16, 120.0f);   // one kick on step 1
+    p.rows[0].volume = 0.2f;   // quiet, so the limiter stays out of the way
+    FxLane l;
+    l.type = FxType::Stutter;
+    fxDefaults(l.type, l.p);
+    l.p[0] = 4;
+    l.steps.assign(kMaxSteps, 0.0f);
+    l.steps[0] = 1.0f;
+    p.fxLanes.push_back(l);
+    std::vector<float> enc = p.encode();
+    Pattern d;
+    CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), d), "decode with lanes");
+    CHECK(d.fxLanes.size() == 1 && d.fxLanes[0].type == FxType::Stutter && d.fxLanes[0].p[0] == 4.0f &&
+          d.fxLanes[0].steps[0] == 1.0f && d.fxLanes[0].steps[1] == 0.0f, "lane kept");
+    std::vector<float> bad = enc;
+    bad[bad.size() - Pattern::kLaneSize] = 99.0f;
+    CHECK(!Pattern::decode(bad.data(), static_cast<int>(bad.size()), d), "unknown lane type refused");
+    std::vector<float> v3 = makeStarterPattern(0).encode();
+    v3[0] = 3; v3.pop_back();
+    CHECK(Pattern::decode(v3.data(), static_cast<int>(v3.size()), d) && d.fxLanes.empty(), "v3 loads");
+    // The kick on step 1 repeats 4 times inside the step.
+    Engine e(sr, 1024);
+    MasterSettings m; m.glueAmount = 0.0f; m.airDb = 0.0f;
+    e.setMaster(m);
+    e.setPattern(p);
+    e.play();
+    std::vector<float> x = renderMono(e, 6000, 256);
+    // Each quarter of the step replays the first quarter (the master's filters make
+    // the first repeat differ a little from the original, so compare two repeats).
+    float diff = 0, level = 0;
+    for (int i = 200; i < 1300; ++i) {
+        diff = std::max(diff, std::abs(x[4500 + i] - x[3000 + i]));
+        level = std::max(level, std::abs(x[i]));
+    }
+    CHECK(level > 0.05f && diff < 0.05f * level + 1e-3f, "stutter repeat differs (%.4f of %.4f)", diff, level);
+    // In a song, the lane follows its loop's drum blocks.
+    Pattern plain = singleHit(SoundType::Kick, 16, 120.0f);
+    Song song;
+    song.patterns = {plain, p};
+    song.drums = {{0, 16, 0}, {16, 16, 1}};
+    Pattern f = song.flatten();
+    CHECK(f.fxLanes.size() == 1 && f.fxLanes[0].steps.size() == 32 && f.fxLanes[0].steps[0] == 0.0f &&
+          f.fxLanes[0].steps[16] == 1.0f, "song lane placed");
+}
+
 static void testSamples() {
     std::printf("sample rows\n");
     const float sr = 48000.0f;
@@ -542,7 +591,7 @@ static void testKeys() {
         CHECK(!Pattern::decode(enc.data(), static_cast<int>(enc.size()) - 3, d), "truncated refused");
         // Old version 1 data still loads.
         std::vector<float> v1 = makeStarterPattern(0).encode();
-        v1[0] = 1; v1.pop_back(); v1.pop_back();
+        v1[0] = 1; v1.pop_back(); v1.pop_back(); v1.pop_back();
         CHECK(Pattern::decode(v1.data(), static_cast<int>(v1.size()), d) && d.keys.empty(), "v1 loads");
     }
     // A note starts exactly on its step, at any block size.
@@ -635,6 +684,7 @@ int main() {
     testKeys();
     testAudioParts();
     testSong();
+    testFxLanes();
     testFills();
     testWav();
     testTiming();

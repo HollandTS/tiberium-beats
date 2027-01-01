@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 #include "tb/drum_voice.h"
+#include "tb/fx_lanes.h"
 #include "tb/synth.h"
 
 namespace tb {
@@ -90,6 +91,7 @@ struct Pattern {
     std::vector<Row> rows;  // up to kMaxRows
     std::vector<KeysPart> keys;  // up to kMaxKeysParts
     std::vector<AudioPart> audio;  // up to kMaxAudioParts
+    std::vector<FxLane> fxLanes;   // on the drums, up to kMaxFxLanes (kMaxSongFxLanes in a song)
     uint64_t generation = 0;     // set by the engine; changes with every edit
     // True when this holds a whole song (made by Song::flatten): numSteps can
     // then be up to kMaxSongSteps and parts can be as long as the song.
@@ -107,7 +109,10 @@ struct Pattern {
     //   numNotes x (start, length, pitch, velocity)]
     // Version 3 adds, after the keyboard parts: [numAudio, then per part:
     //   sampleId, lengthSteps, volume, pan, mute, solo, trimStart, trimEnd, nudge]
-    static constexpr int kVersion = 3;
+    // Version 4 adds, after the audio parts: [numLanes, then per lane:
+    //   type, enabled, kFxParams settings, kMaxSteps intensities]
+    static constexpr int kVersion = 4;
+    static constexpr int kLaneSize = 2 + kFxParams + kMaxSteps;
     static constexpr int kAudioPartSize = 9;
     static constexpr int kHeaderSize = 6;
     static constexpr int kRowSize = 10 + kMaxSteps * 2;

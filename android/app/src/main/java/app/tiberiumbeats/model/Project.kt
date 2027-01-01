@@ -86,6 +86,7 @@ data class ProjectState(
     val scaleRoot: Int = 9,           // 0 = C ... 9 = A
     val scale: String = "Minor",
     val audio: List<AudioPartState> = emptyList(),
+    val fxLanes: List<FxLaneState> = emptyList(), // FX lanes on the drums, for the loop on screen
     val loops: List<LoopState> = emptyList(),   // every loop's steps and notes (see Song.kt)
     val currentLoop: Int = 0,                   // the loop on screen
     val song: SongState = SongState()
@@ -116,8 +117,10 @@ data class ProjectState(
         }
         val drumSize = header + rows.size * rowSize
         val mics = audio.take(MAX_AUDIO_PARTS)
-        val out = FloatArray(drumSize + 1 + parts.sumOf { it.size } + 1 + mics.size * 9)
-        out[0] = 3f
+        val lanes = fxLanes.take(MAX_FX_LANES)
+        val laneSize = 2 + 6 + MAX_STEPS
+        val out = FloatArray(drumSize + 1 + parts.sumOf { it.size } + 1 + mics.size * 9 + 1 + lanes.size * laneSize)
+        out[0] = 4f
         out[1] = numSteps.toFloat()
         out[2] = rows.size.toFloat()
         out[3] = tempo
@@ -155,6 +158,13 @@ data class ProjectState(
             out[o++] = m.trimStart
             out[o++] = m.trimEnd
             out[o++] = m.nudge
+        }
+        out[o++] = lanes.size.toFloat()
+        for (l in lanes) {
+            out[o++] = l.type.toFloat()
+            out[o++] = if (l.enabled) 1f else 0f
+            for (i in 0 until 6) out[o++] = l.params.getOrElse(i) { 0f }
+            for (i in 0 until MAX_STEPS) out[o++] = l.step(i)
         }
         return out
     }

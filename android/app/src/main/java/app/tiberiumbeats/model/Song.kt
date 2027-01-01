@@ -17,7 +17,8 @@ data class LoopState(
     val numSteps: Int = 16,
     val drumSteps: List<List<StepState>> = emptyList(),   // one list per drum row
     val notes: List<List<NoteState>> = emptyList(),       // one list per keyboard part
-    val partLengths: List<Int> = emptyList()              // one length per keyboard part
+    val partLengths: List<Int> = emptyList(),             // one length per keyboard part
+    val fxLanes: List<FxLaneState> = emptyList()          // FX lanes on the drums
 )
 
 /** A block on a song track: from bar `start` for `bars` bars it plays loop `loop`. */
@@ -63,7 +64,8 @@ fun ProjectState.captureLoop(): LoopState = LoopState(
     numSteps = numSteps,
     drumSteps = rows.map { it.steps },
     notes = keys.map { it.notes },
-    partLengths = keys.map { it.lengthSteps }
+    partLengths = keys.map { it.lengthSteps },
+    fxLanes = fxLanes
 )
 
 /** The loop list with the current loop brought up to date. */
@@ -77,6 +79,7 @@ fun ProjectState.syncedLoops(): List<LoopState> {
 /** Puts a loop's steps and notes into the rows and parts (everything else stays). */
 fun ProjectState.withLoopData(l: LoopState): ProjectState = copy(
     numSteps = l.numSteps.coerceIn(8, MAX_STEPS),
+    fxLanes = l.fxLanes,
     rows = rows.mapIndexed { i, r -> r.copy(steps = l.drumSteps.getOrNull(i)?.padSteps() ?: List(MAX_STEPS) { StepState() }) },
     keys = keys.mapIndexed { i, k ->
         k.copy(notes = l.notes.getOrNull(i) ?: emptyList(), lengthSteps = l.partLengths.getOrNull(i) ?: 16)

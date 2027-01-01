@@ -50,6 +50,35 @@ Pattern Song::flatten() const {
         }
     }
 
+    // FX lanes: every loop's lanes, each painted only where that loop's drum blocks are.
+    out.fxLanes.clear();
+    std::vector<int> laneBase(static_cast<size_t>(n), -1);
+    for (const Clip& c : drums) {
+        if (!validClip(c, n)) continue;
+        const Pattern& q = patterns[static_cast<size_t>(c.pattern)];
+        if (q.fxLanes.empty()) continue;
+        if (laneBase[static_cast<size_t>(c.pattern)] < 0) {
+            if (out.fxLanes.size() + q.fxLanes.size() > static_cast<size_t>(kMaxSongFxLanes)) continue;
+            laneBase[static_cast<size_t>(c.pattern)] = static_cast<int>(out.fxLanes.size());
+            for (const FxLane& l : q.fxLanes) {
+                FxLane copy = l;
+                copy.steps.assign(static_cast<size_t>(len), 0.0f);
+                out.fxLanes.push_back(std::move(copy));
+            }
+        }
+        const int base = laneBase[static_cast<size_t>(c.pattern)];
+        const int qs = std::max(1, q.numSteps);
+        const int end = std::min(clipEnd(c), len);
+        for (size_t k = 0; k < q.fxLanes.size(); ++k) {
+            const auto& src = q.fxLanes[k].steps;
+            auto& dst = out.fxLanes[static_cast<size_t>(base) + k].steps;
+            for (int s = c.start; s < end; ++s) {
+                const int local = (s - c.start) % qs;
+                if (local < static_cast<int>(src.size())) dst[static_cast<size_t>(s)] = src[static_cast<size_t>(local)];
+            }
+        }
+    }
+
     // Keyboard parts: place each block's notes, repeated, cut at the block's end.
     for (size_t i = 0; i < out.keys.size(); ++i) {
         KeysPart& k = out.keys[i];

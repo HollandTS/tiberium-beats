@@ -254,6 +254,9 @@ fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (In
                                 }
                             }
                         }
+                        item {
+                            FxSection(vm, project, visible, offset, if (playing) step else -1, rowHeight, padWidth)
+                        }
                     }
                 }
             }

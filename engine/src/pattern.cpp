@@ -64,11 +64,24 @@ std::vector<float> Pattern::encode() const {
         d.push_back(a.trimEnd);
         d.push_back(a.nudge);
     }
+    d.push_back(static_cast<float>(fxLanes.size()));
+    for (const FxLane& l : fxLanes) {
+        d.push_back(static_cast<float>(static_cast<int>(l.type)));
+        d.push_back(l.enabled ? 1.0f : 0.0f);
+        for (int i = 0; i < kFxParams; ++i) d.push_back(l.p[i]);
+        for (int i = 0; i < kMaxSteps; ++i) d.push_back(i < static_cast<int>(l.steps.size()) ? l.steps[static_cast<size_t>(i)] : 0.0f);
+    }
     return d;
 }
 
 void Pattern::prepare() {
     const int maxLen = song ? kMaxSongSteps : kMaxKeysSteps;
+    const size_t maxLanes = static_cast<size_t>(song ? kMaxSongFxLanes : kMaxFxLanes);
+    if (fxLanes.size() > maxLanes) fxLanes.resize(maxLanes);
+    for (FxLane& l : fxLanes) {
+        if (l.steps.size() < static_cast<size_t>(numSteps)) l.steps.resize(static_cast<size_t>(numSteps), 0.0f);
+        for (float& v : l.steps) v = clampf(v, 0.0f, 1.0f);
+    }
     const size_t maxNotes = static_cast<size_t>(song ? kMaxSongNotes : kMaxNotesPerPart);
     for (Row& r : rows)
         if (r.steps.size() < static_cast<size_t>(kMaxSteps)) r.steps.resize(kMaxSteps);
@@ -122,7 +135,7 @@ void Pattern::prepare() {
 bool Pattern::decode(const float* data, int size, Pattern& out) {
     if (!data || size < kHeaderSize) return false;
     const int version = static_cast<int>(data[0]);
-    if (version < 1 || version > 3) return false;
+    if (version < 1 || version > 4) return false;
     const int steps = static_cast<int>(data[1]);
     const int nRows = static_cast<int>(data[2]);
     if (steps < 1 || steps > kMaxSteps || nRows < 0 || nRows > kMaxRows) return false;
@@ -208,6 +221,25 @@ bool Pattern::decode(const float* data, int size, Pattern& out) {
             ap.trimEnd = p[7];
             ap.nudge = p[8];
             out.audio.push_back(ap);
+        }
+    }
+    out.fxLanes.clear();
+    if (version >= 4) {
+        const float* end = data + size;
+        if (end - p < 1 || !std::isfinite(*p)) return false;
+        const int nLanes = static_cast<int>(*p++);
+        if (nLanes < 0 || nLanes > kMaxFxLanes || end - p < static_cast<long>(nLanes) * kLaneSize) return false;
+        for (int l = 0; l < nLanes; ++l, p += kLaneSize) {
+            for (int j = 0; j < kLaneSize; ++j)
+                if (!std::isfinite(p[j])) return false;
+            const int type = static_cast<int>(p[0]);
+            if (type < 0 || type >= static_cast<int>(FxType::Count)) return false;
+            FxLane lane;
+            lane.type = static_cast<FxType>(type);
+            lane.enabled = p[1] > 0.5f;
+            for (int j = 0; j < kFxParams; ++j) lane.p[j] = p[2 + j];
+            lane.steps.assign(p + 2 + kFxParams, p + 2 + kFxParams + kMaxSteps);
+            out.fxLanes.push_back(std::move(lane));
         }
     }
     out.prepare();

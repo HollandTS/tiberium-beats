@@ -141,6 +141,8 @@ private:
     std::array<VoiceSlot, kNumVoices> voices_{};
     std::array<int, kMaxRows> nextSlot_{};
     std::vector<float> scratch_, scratchR_;
+    std::vector<float> busL_, busR_;   // the drums, before their FX lanes
+    FxRack drumFx_;
     MasterChain master_;
 
     // keyboard parts (audio thread)

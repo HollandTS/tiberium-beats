@@ -22,6 +22,9 @@ Engine::Engine(float sampleRate, int maxBlockFrames)
     nextSlot_.fill(0);
     scratch_.assign(static_cast<size_t>(maxBlock_), 0.0f);
     scratchR_.assign(static_cast<size_t>(maxBlock_), 0.0f);
+    busL_.assign(static_cast<size_t>(maxBlock_), 0.0f);
+    busR_.assign(static_cast<size_t>(maxBlock_), 0.0f);
+    drumFx_.prepare(sr_);
     for (auto& sy : synths_) sy.prepare(sr_);
     master_.prepare(sr_);
     ownedPattern_ = std::make_unique<Pattern>();
@@ -279,7 +282,22 @@ void Engine::renderAudioParts(const Pattern* p, float* left, float* right, int f
 }
 
 void Engine::renderAll(const Pattern* p, float* left, float* right, int frames) {
-    renderVoices(left, right, frames);
+    if (p && (!p->fxLanes.empty() || drumFx_.ringing())) {
+        // The drums go through their FX lanes on their own bus first.
+        for (int off = 0; off < frames; off += maxBlock_) {
+            const int n = std::min(maxBlock_, frames - off);
+            std::fill(busL_.begin(), busL_.begin() + n, 0.0f);
+            std::fill(busR_.begin(), busR_.begin() + n, 0.0f);
+            renderVoices(busL_.data(), busR_.data(), n);
+            drumFx_.process(p->fxLanes, p->numSteps, stepPhase_ + off * curInc_, curInc_, busL_.data(), busR_.data(), n);
+            for (int i = 0; i < n; ++i) {
+                left[off + i] += busL_[static_cast<size_t>(i)];
+                right[off + i] += busR_[static_cast<size_t>(i)];
+            }
+        }
+    } else {
+        renderVoices(left, right, frames);
+    }
     renderAudioParts(p, left, right, frames);
     renderClick(left, right, frames);
     const int nk = p ? static_cast<int>(p->keys.size()) : 0;
