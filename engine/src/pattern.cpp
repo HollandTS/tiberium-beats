@@ -28,10 +28,14 @@ std::vector<float> Pattern::encode() const {
         d.push_back(r.voice.drive);
         d.push_back(r.mute ? 1.0f : 0.0f);
         d.push_back(r.solo ? 1.0f : 0.0f);
+        d.push_back(r.voice.snap);
+        d.push_back(static_cast<float>(r.choke));
         for (int i = 0; i < kMaxSteps; ++i) {
             const Step s = i < static_cast<int>(r.steps.size()) ? r.steps[i] : Step{};
             d.push_back(s.velocity);
             d.push_back(s.probability);
+            d.push_back(static_cast<float>(s.ratchet));
+            d.push_back(s.nudge);
         }
     }
     d.push_back(static_cast<float>(keys.size()));
@@ -135,12 +139,13 @@ void Pattern::prepare() {
 bool Pattern::decode(const float* data, int size, Pattern& out) {
     if (!data || size < kHeaderSize) return false;
     const int version = static_cast<int>(data[0]);
-    if (version < 1 || version > 4) return false;
+    if (version < 1 || version > 5) return false;
     const int steps = static_cast<int>(data[1]);
     const int nRows = static_cast<int>(data[2]);
     if (steps < 1 || steps > kMaxSteps || nRows < 0 || nRows > kMaxRows) return false;
-    if (size < kHeaderSize + nRows * kRowSize) return false;
-    for (int i = 0; i < kHeaderSize + nRows * kRowSize; ++i)
+    const int rowSize = version >= 5 ? kRowSize : kRowSizeV4;
+    if (size < kHeaderSize + nRows * rowSize) return false;
+    for (int i = 0; i < kHeaderSize + nRows * rowSize; ++i)
         if (!std::isfinite(data[i])) return false;
 
     out.numSteps = steps;
@@ -149,7 +154,7 @@ bool Pattern::decode(const float* data, int size, Pattern& out) {
     out.masterVolume = clampf(data[5], 0.0f, 2.0f);
     out.rows.assign(nRows, Row{});
     const float* p = data + kHeaderSize;
-    for (int r = 0; r < nRows; ++r, p += kRowSize) {
+    for (int r = 0; r < nRows; ++r, p += rowSize) {
         Row& row = out.rows[r];
         int type = static_cast<int>(p[0]);
         if (type < 0 || type >= static_cast<int>(SoundType::Count)) type = 0;
@@ -163,9 +168,23 @@ bool Pattern::decode(const float* data, int size, Pattern& out) {
         row.voice.drive = clampf(p[7], 0.0f, 1.0f);
         row.mute = p[8] > 0.5f;
         row.solo = p[9] > 0.5f;
-        for (int s = 0; s < kMaxSteps; ++s) {
-            row.steps[s].velocity = clampf(p[10 + s * 2], 0.0f, 1.0f);
-            row.steps[s].probability = clampf(p[11 + s * 2], 0.0f, 1.0f);
+        if (version >= 5) {
+            row.voice.snap = clampf(p[10], 0.0f, 1.0f);
+            row.choke = std::clamp(static_cast<int>(p[11]), 0, 8);
+            for (int s = 0; s < kMaxSteps; ++s) {
+                const float* q = p + 12 + s * 4;
+                row.steps[s].velocity = clampf(q[0], 0.0f, 1.0f);
+                row.steps[s].probability = clampf(q[1], 0.0f, 1.0f);
+                row.steps[s].ratchet = std::clamp(static_cast<int>(q[2]), 1, 4);
+                row.steps[s].nudge = clampf(q[3], -0.5f, 0.5f);
+            }
+        } else {
+            // Older files: the FM metal hit kept its first sound.
+            row.voice.snap = row.voice.type == SoundType::Perc ? 0.0f : 0.5f;
+            for (int s = 0; s < kMaxSteps; ++s) {
+                row.steps[s].velocity = clampf(p[10 + s * 2], 0.0f, 1.0f);
+                row.steps[s].probability = clampf(p[11 + s * 2], 0.0f, 1.0f);
+            }
         }
     }
     out.keys.clear();

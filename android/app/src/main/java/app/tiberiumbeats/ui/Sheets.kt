@@ -133,6 +133,18 @@ fun RowSheet(vm: BeatViewModel, project: ProjectState, index: Int, onDismiss: ()
                 { "${(it * 100).roundToInt()}%" }, onStart = vm::markUndoPoint) { v -> upd { it.copy(tone = v) } }
             LabeledSlider("Drive", row.drive, 0f..1f, { "${(it * 100).roundToInt()}%" },
                 onStart = vm::markUndoPoint) { v -> upd { it.copy(drive = v) } }
+            if (row.soundType != SoundType.Sample) {
+                LabeledSlider("Snap (attack)", row.snapValue, 0f..1f, { "${(it * 100).roundToInt()}%" },
+                    onStart = vm::markUndoPoint) { v -> upd { it.copy(snap = v) } }
+            }
+            Text("Choke group: sounds in the same group cut each other off, like an open and a closed hat.",
+                fontSize = 13.sp, color = TbColors.TextDim)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                (0..4).forEach { g ->
+                    FilterChip(selected = row.choke == g, onClick = { vm.updateRow(index, true) { it.copy(choke = g) } },
+                        label = { Text(if (g == 0) "None" else "Group $g") })
+                }
+            }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Mute", modifier = Modifier.weight(1f))
@@ -179,6 +191,8 @@ fun StepDialog(row: RowState, step: Int, onChange: (StepState) -> Unit, onDismis
     val s = row.step(step)
     var vel by remember { mutableFloatStateOf(if (s.v > 0f) s.v else 0.8f) }
     var prob by remember { mutableFloatStateOf(s.p) }
+    var roll by remember { mutableStateOf(s.r.coerceIn(1, 4)) }
+    var nudge by remember { mutableFloatStateOf(s.n) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${row.name}, step ${step + 1}") },
@@ -186,9 +200,19 @@ fun StepDialog(row: RowState, step: Int, onChange: (StepState) -> Unit, onDismis
             Column {
                 LabeledSlider("Velocity (how hard)", vel, 0.05f..1f, { "${(it * 100).roundToInt()}%" }) { vel = it }
                 LabeledSlider("Chance to play", prob, 0.05f..1f, { "${(it * 100).roundToInt()}%" }) { prob = it }
+                Text("Roll (hits in this step)", fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (1..4).forEach { n ->
+                        FilterChip(selected = roll == n, onClick = { roll = n }, label = { Text(if (n == 1) "Off" else "×$n") })
+                    }
+                }
+                LabeledSlider("Nudge (early or late)", nudge, -0.5f..0.5f, { v ->
+                    val pct = (kotlin.math.abs(v) * 100).roundToInt()
+                    when { v < -0.01f -> "$pct% early"; v > 0.01f -> "$pct% late"; else -> "On the beat" }
+                }) { nudge = if (kotlin.math.abs(it) < 0.02f) 0f else it }
             }
         },
-        confirmButton = { TextButton(onClick = { onChange(StepState(vel, prob)); onDismiss() }) { Text("OK") } },
+        confirmButton = { TextButton(onClick = { onChange(StepState(vel, prob, roll, nudge)); onDismiss() }) { Text("OK") } },
         dismissButton = {
             TextButton(onClick = { onChange(StepState(0f, 1f)); onDismiss() }) { Text("Remove step") }
         }

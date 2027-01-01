@@ -20,6 +20,8 @@ constexpr int kMaxSongNotes = 16384;             // notes per part in a whole so
 struct Step {
     float velocity = 0.0f;     // 0 = off, else 0..1
     float probability = 1.0f;  // chance the step plays, 0..1
+    int ratchet = 1;           // 1 = one hit, 2..4 = a roll of that many hits in the step
+    float nudge = 0.0f;        // -0.5..0.5 of a step: plays a little early (-) or late (+)
 };
 
 struct Row {
@@ -29,6 +31,7 @@ struct Row {
     float pan = 0.0f;      // -1 (left) .. +1 (right)
     bool mute = false;
     bool solo = false;
+    int choke = 0;         // rows with the same group (1..8) cut each other off; 0 = none
     std::vector<Step> steps = std::vector<Step>(kMaxSteps);  // a song can hold more
 };
 
@@ -111,11 +114,15 @@ struct Pattern {
     //   sampleId, lengthSteps, volume, pan, mute, solo, trimStart, trimEnd, nudge]
     // Version 4 adds, after the audio parts: [numLanes, then per lane:
     //   type, enabled, kFxParams settings, kMaxSteps intensities]
-    static constexpr int kVersion = 4;
+    // Version 5 makes a row: [soundType, sampleId, volume, pan, tune, decay, tone,
+    //   drive, mute, solo, snap, choke, then kMaxSteps x (velocity, probability,
+    //   ratchet, nudge)]
+    static constexpr int kVersion = 5;
+    static constexpr int kRowSizeV4 = 10 + kMaxSteps * 2;
     static constexpr int kLaneSize = 2 + kFxParams + kMaxSteps;
     static constexpr int kAudioPartSize = 9;
     static constexpr int kHeaderSize = 6;
-    static constexpr int kRowSize = 10 + kMaxSteps * 2;
+    static constexpr int kRowSize = 12 + kMaxSteps * 4;
     std::vector<float> encode() const;
     static bool decode(const float* data, int size, Pattern& out);
 };

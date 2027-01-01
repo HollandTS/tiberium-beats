@@ -149,6 +149,25 @@ void Engine::noteOff(int part, int pitch) {
 
 // ------------------------------------------------------------------ audio
 
+// Queues the hits of one step: its nudge and roll decide when each one plays.
+void Engine::scheduleStep(const Pattern& p, int64_t globalStep, bool anySolo) {
+    const int step = static_cast<int>(globalStep % p.numSteps);
+    const double base = static_cast<double>(globalStep) + swingOffset(globalStep, p.swing);
+    for (int row = 0; row < static_cast<int>(p.rows.size()); ++row) {
+        const Row& r = p.rows[row];
+        if (step >= static_cast<int>(r.steps.size())) continue;
+        const Step& s = r.steps[static_cast<size_t>(step)];
+        if (s.velocity <= 0.0f || r.mute || (anySolo && !r.solo)) continue;
+        if (s.probability < 1.0f && rng_.unipolar() >= s.probability) continue;
+        const int rolls = std::clamp(s.ratchet, 1, 4);
+        const double start = base + clampf(s.nudge, -0.5f, 0.5f);
+        for (int k = 0; k < rolls && numHits_ < kMaxHits; ++k) {
+            // Later hits of a roll are a little softer, like a real drum roll.
+            hits_[numHits_++] = {start + static_cast<double>(k) / rolls, row, s.velocity * (k == 0 ? 1.0f : 0.85f)};
+        }
+    }
+}
+
 void Engine::triggerRow(const Pattern& p, int row, float velocity) {
     if (row < 0 || row >= static_cast<int>(p.rows.size())) return;
     const Row& r = p.rows[row];
@@ -159,10 +178,17 @@ void Engine::triggerRow(const Pattern& p, int row, float velocity) {
         if (!buf || buf->left.empty()) return;
     }
 
-    // Choke: a closed hat cuts a ringing open hat, like on a real kit.
+    // Choke: a closed hat cuts a ringing open hat, like on a real kit,
+    // and rows in the same choke group cut each other.
     if (r.voice.type == SoundType::ClosedHat) {
         for (auto& v : voices_)
             if (v.voice.active() && v.type == SoundType::OpenHat) v.voice.release(0.012f);
+    }
+    if (r.choke > 0) {
+        for (auto& v : voices_)
+            if (v.voice.active() && v.row != row && v.row >= 0 && v.row < static_cast<int>(p.rows.size()) &&
+                p.rows[static_cast<size_t>(v.row)].choke == r.choke)
+                v.voice.release(0.012f);
     }
 
     const int base = row * kVoicesPerRow;
@@ -398,6 +424,8 @@ void Engine::render(float* left, float* right, int frames) {
     if (restart_.exchange(false, std::memory_order_acq_rel)) {
         stepPhase_ = 0.0;
         nextStep_ = 0;
+        nextSched_ = 0;
+        numHits_ = 0;
         rng_.seed(kSongSeed);
         for (int i = 0; i < kMaxKeysParts; ++i) {
             synths_[i].allNotesOff();
@@ -448,7 +476,10 @@ void Engine::render(float* left, float* right, int frames) {
         int n = frames - pos;
         if (playing) {
             const double drumEvent = static_cast<double>(nextStep_) + swingOffset(nextStep_, p->swing);
-            double event = drumEvent;
+            const double schedEvent = static_cast<double>(nextSched_) - 0.5;
+            double hitEvent = 1e300;
+            for (int h = 0; h < numHits_; ++h) hitEvent = std::min(hitEvent, hits_[h].time);
+            double event = std::min(drumEvent, std::min(schedEvent, hitEvent));
             for (int i = 0; i < static_cast<int>(p->keys.size()); ++i) {
                 const KeysPart& kp = p->keys[i];
                 if (kp.events.empty()) continue;
@@ -464,15 +495,22 @@ void Engine::render(float* left, float* right, int frames) {
                     pos += k;
                 }
                 const double now = stepPhase_ + 1e-6;
+                while (schedEvent <= now && static_cast<double>(nextSched_) - 0.5 <= now) {
+                    scheduleStep(*p, nextSched_, anySolo);
+                    ++nextSched_;
+                }
+                // Fire every queued hit that is due, in time order.
+                for (;;) {
+                    int best = -1;
+                    for (int h = 0; h < numHits_; ++h)
+                        if (hits_[h].time <= now && (best < 0 || hits_[h].time < hits_[best].time)) best = h;
+                    if (best < 0) break;
+                    const Hit hit = hits_[best];
+                    hits_[best] = hits_[--numHits_];
+                    triggerRow(*p, hit.row, hit.velocity);
+                }
                 if (drumEvent <= now) {
                     const int step = static_cast<int>(nextStep_ % p->numSteps);
-                    for (int row = 0; row < static_cast<int>(p->rows.size()); ++row) {
-                        const Row& r = p->rows[row];
-                        const Step& s = r.steps[step];
-                        if (s.velocity <= 0.0f || r.mute || (anySolo && !r.solo)) continue;
-                        if (s.probability < 1.0f && rng_.unipolar() >= s.probability) continue;
-                        triggerRow(*p, row, s.velocity);
-                    }
                     currentStep_.store(step, std::memory_order_relaxed);
                     if (nextStep_ % 4 == 0 &&
                         static_cast<double>(nextStep_) < clickUntil_.load(std::memory_order_relaxed)) {

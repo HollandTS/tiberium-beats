@@ -289,7 +289,7 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
         val p = Kits.preset(_project.value.kit, type)
         r.copy(sound = type.ordinal, name = if (r.name == r.soundType.label || r.soundType == SoundType.Sample) type.label else r.name,
             tune = p.tune, decay = if (type == SoundType.Sample) 1f else p.decay,
-            tone = if (type == SoundType.Sample) 1f else p.tone, drive = p.drive)
+            tone = if (type == SoundType.Sample) 1f else p.tone, drive = p.drive, snap = p.snap, choke = p.choke)
     }
 
     fun addRow(type: SoundType = SoundType.Perc) = edit { p ->

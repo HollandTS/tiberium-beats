@@ -137,6 +137,12 @@ private:
     // audio thread state
     double stepPhase_ = 0.0;   // steps since play started
     int64_t nextStep_ = 0;     // global index of the next step to trigger
+    int64_t nextSched_ = 0;    // next step whose hits get queued (half a step early, for nudges)
+    struct Hit { double time; int row; float velocity; };
+    static constexpr int kMaxHits = 256;
+    Hit hits_[kMaxHits];
+    int numHits_ = 0;
+    void scheduleStep(const Pattern& p, int64_t step, bool anySolo);
     Rng rng_;
     std::array<VoiceSlot, kNumVoices> voices_{};
     std::array<int, kMaxRows> nextSlot_{};

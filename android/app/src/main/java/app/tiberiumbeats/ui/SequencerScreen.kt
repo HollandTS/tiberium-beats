@@ -146,15 +146,15 @@ fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (In
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                Text("Kit", style = MaterialTheme.typography.labelMedium, color = TbColors.TextDim,
+                Text("Kit sounds (your steps stay)", style = MaterialTheme.typography.labelMedium, color = TbColors.TextDim,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                Kits.all.keys.forEach { kit ->
+                Kits.names.forEach { kit ->
                     DropdownMenuItem(
                         text = { Text(if (kit == project.kit) "✓ $kit" else kit) },
                         onClick = { vm.setKit(kit); menu = false })
                 }
                 HorizontalDivider()
-                Text("Starter beats (replaces this beat)", style = MaterialTheme.typography.labelMedium,
+                Text("Kit beats (replace this loop's drums)", style = MaterialTheme.typography.labelMedium,
                     color = TbColors.TextDim, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 Starters.names.forEachIndexed { i, n ->
                     DropdownMenuItem(text = { Text(n) }, onClick = { vm.loadStarter(i); menu = false })
@@ -593,8 +593,13 @@ private fun StepStrip(
                 Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(color)
                     .then(if (s == playStep) Modifier.border(2.dp, Color.White, RoundedCornerShape(4.dp)) else Modifier)
             ) {
-                if (st.v > 0f && st.p < 1f) {
-                    Text("${(st.p * 100).roundToInt()}", fontSize = 8.sp, color = Color.Black,
+                if (st.v > 0f && (st.p < 1f || st.r > 1 || st.n != 0f)) {
+                    val mark = buildString {
+                        if (st.r > 1) append("×${st.r}")
+                        if (st.n < 0f) append("‹") else if (st.n > 0f) append("›")
+                        if (st.p < 1f) { if (isNotEmpty()) append(" "); append("${(st.p * 100).roundToInt()}") }
+                    }
+                    Text(mark, fontSize = 8.sp, color = Color.Black, maxLines = 1,
                         modifier = Modifier.align(Alignment.Center))
                 }
             }

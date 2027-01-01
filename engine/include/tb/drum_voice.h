@@ -15,9 +15,19 @@ enum class SoundType : int {
     OpenHat = 4,
     LowTom = 5,
     HighTom = 6,
-    Perc = 7,    // metallic FM hit
+    Perc = 7,    // metallic FM hit ("FM Metal")
     Sample = 8,  // plays a loaded sample
-    Count = 9
+    // From Riffinery:
+    Boom = 9,     // 808 boom
+    Ride = 10,
+    Crash = 11,
+    Rim = 12,     // rimshot
+    Cowbell = 13,
+    Anvil = 14,   // struck steel bar
+    Zap = 15,     // laser zap
+    Slam = 16,    // industrial slam
+    Shaker = 17,
+    Count = 18
 };
 
 // Sound settings for one row. All values are "friendly" 0..1 or musical units.
@@ -27,6 +37,7 @@ struct VoiceParams {
     float decay = 0.5f;   // 0..1 (short..long)
     float tone = 0.5f;    // 0..1 (dark..bright)
     float drive = 0.0f;   // 0..1 saturation
+    float snap = 0.5f;    // 0..1: the attack's character (click, body, metal ratio...)
 };
 
 // A loaded mono or stereo sample. Owned by the engine; voices only read it.
@@ -58,6 +69,15 @@ private:
     float renderTom();
     float renderPerc();
     float renderSample();
+    float renderBoom();
+    float renderRide();
+    float renderCrash();
+    float renderRim();
+    float renderCowbell();
+    float renderAnvil();
+    float renderZap();
+    float renderSlam();
+    float renderShaker();
 
     float sr_ = 48000.0f;
     bool active_ = false;
@@ -79,6 +99,13 @@ private:
     // clap
     int clapBurst_ = 0;
     float clapTimer_ = 0;
+    // Riffinery voices
+    DecayEnv env2_;
+    float ratio_ = 1.414f, gap_ = 0.011f;
+    float phaseB1_ = 0, phaseB2_ = 0;
+    int attack_ = 1, count_ = 0;
+    float partPhase_[5] = {}, partFreq_[5] = {}, partAmp_[5] = {};
+    DecayEnv partEnv_[5];
     // sample
     const SampleData* sample_ = nullptr;
     double samplePos_ = 0, sampleInc_ = 1;

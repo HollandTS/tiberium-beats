@@ -73,6 +73,27 @@ static std::vector<float> renderMono(Engine& e, long frames, int block) {
     return out;
 }
 
+// Rewrites a current encoding in an older version's layout (rows as in version 4,
+// and without the parts that version did not have).
+static std::vector<float> olderEncoding(const Pattern& p, int version) {
+    std::vector<float> e = p.encode();
+    std::vector<float> out(e.begin(), e.begin() + Pattern::kHeaderSize);
+    out[0] = static_cast<float>(version);
+    const int nRows = static_cast<int>(p.rows.size());
+    for (int r = 0; r < nRows; ++r) {
+        const float* row = e.data() + Pattern::kHeaderSize + r * Pattern::kRowSize;
+        out.insert(out.end(), row, row + 10);
+        for (int s = 0; s < kMaxSteps; ++s) { out.push_back(row[12 + s * 4]); out.push_back(row[13 + s * 4]); }
+    }
+    std::vector<float> rest(e.begin() + Pattern::kHeaderSize + nRows * Pattern::kRowSize, e.end());
+    // rest = [keys..., audio..., lanes...]; drop what the old version lacks (only empty parts are supported here)
+    if (version <= 3) rest.pop_back();   // lane count
+    if (version <= 2) rest.pop_back();   // audio count
+    if (version <= 1) rest.pop_back();   // keys count
+    out.insert(out.end(), rest.begin(), rest.end());
+    return out;
+}
+
 static void testPatternCodec() {
     std::printf("pattern encode/decode\n");
     Pattern p = makeStarterPattern(1);
@@ -238,8 +259,7 @@ static void testAudioParts() {
         bad[bad.size() - 10] = 999.0f;  // sample id out of range
         CHECK(Pattern::decode(bad.data(), static_cast<int>(bad.size()), d) && d.audio[0].sampleId == -1,
               "bad sample id made safe");
-        std::vector<float> v2 = makeStarterPattern(0).encode();
-        v2[0] = 2; v2.pop_back(); v2.pop_back();
+        std::vector<float> v2 = olderEncoding(makeStarterPattern(0), 2);
         CHECK(Pattern::decode(v2.data(), static_cast<int>(v2.size()), d) && d.audio.empty(), "v2 loads");
     }
     // A take plays in time with the loop, at any block size, and loops with its part.
@@ -430,9 +450,13 @@ static void testFxLanes() {
     std::vector<float> bad = enc;
     bad[bad.size() - Pattern::kLaneSize] = 99.0f;
     CHECK(!Pattern::decode(bad.data(), static_cast<int>(bad.size()), d), "unknown lane type refused");
-    std::vector<float> v3 = makeStarterPattern(0).encode();
-    v3[0] = 3; v3.pop_back();
+    std::vector<float> v3 = olderEncoding(makeStarterPattern(0), 3);
     CHECK(Pattern::decode(v3.data(), static_cast<int>(v3.size()), d) && d.fxLanes.empty(), "v3 loads");
+    Pattern withFm = makeStarterPattern(0);
+    withFm.rows[0].voice.type = SoundType::Perc;
+    std::vector<float> v4 = olderEncoding(withFm, 4);
+    CHECK(Pattern::decode(v4.data(), static_cast<int>(v4.size()), d) && d.rows[0].voice.snap == 0.0f &&
+          d.rows[1].voice.snap == 0.5f, "v4 loads with the old FM sound");
     // The kick on step 1 repeats 4 times inside the step.
     Engine e(sr, 1024);
     MasterSettings m; m.glueAmount = 0.0f; m.airDb = 0.0f;
@@ -456,6 +480,71 @@ static void testFxLanes() {
     Pattern f = song.flatten();
     CHECK(f.fxLanes.size() == 1 && f.fxLanes[0].steps.size() == 32 && f.fxLanes[0].steps[0] == 0.0f &&
           f.fxLanes[0].steps[16] == 1.0f, "song lane placed");
+}
+
+static void testRollsAndNudge() {
+    std::printf("rolls, nudge, choke and new sounds\n");
+    const float sr = 48000.0f;
+    const int lat = [&] { MasterChain mc; mc.prepare(sr); return mc.latencyFrames(); }();
+    auto render = [&](Pattern p, long frames) {
+        Engine e(sr, 1024);
+        MasterSettings m; m.glueAmount = 0.0f; m.airDb = 0.0f;
+        e.setMaster(m);
+        e.setPattern(p);
+        e.play();
+        return renderMono(e, frames, 333);
+    };
+    // A roll of 4 on step 1: four hits a quarter step apart.
+    Pattern p = singleHit(SoundType::Rim, 16, 120.0f);
+    p.rows[0].steps[0].ratchet = 4;
+    auto on = onsets(render(p, 6000), 0.01f, 600);
+    CHECK(on.size() == 4, "roll hits %zu", on.size());
+    for (size_t i = 0; i < on.size() && i < 4; ++i)
+        CHECK(std::labs(on[i] - static_cast<long>(i * 1500 + lat)) <= 8, "roll hit %zu at %ld", i, on[i]);
+    // Nudge: step 5 early by a quarter, step 9 late by a quarter.
+    Pattern q = singleHit(SoundType::Rim, 4, 120.0f);
+    q.rows[0].steps[4].nudge = -0.25f;
+    q.rows[0].steps[8].nudge = 0.25f;
+    on = onsets(render(q, 80000), 0.01f, 600);
+    CHECK(on.size() >= 4, "nudged hits %zu", on.size());
+    if (on.size() >= 4) {
+        CHECK(std::labs(on[1] - (4 * 6000 - 1500 + lat)) <= 8, "early hit at %ld", on[1]);
+        CHECK(std::labs(on[2] - (8 * 6000 + 1500 + lat)) <= 8, "late hit at %ld", on[2]);
+        CHECK(std::labs(on[3] - (12 * 6000 + lat)) <= 8, "normal hit at %ld", on[3]);
+    }
+    // Step 1 nudged early still plays when play starts.
+    Pattern r = singleHit(SoundType::Rim, 16, 120.0f);
+    r.rows[0].steps[0].nudge = -0.3f;
+    on = onsets(render(r, 6000), 0.01f, 600);
+    CHECK(on.size() == 1 && on[0] >= lat && on[0] - lat <= 8, "early first step at %ld", on.empty() ? -1L : on[0]);
+    // Choke group: a second row in the group cuts the first.
+    Pattern c;
+    c.tempo = 120.0f;
+    Row ride; ride.voice.type = SoundType::Crash; ride.voice.decay = 1.0f; ride.choke = 2; ride.steps[0].velocity = 1.0f;
+    Row stop; stop.voice.type = SoundType::Rim; stop.volume = 0.0001f; stop.choke = 2; stop.steps[4].velocity = 1.0f;
+    c.rows = {ride, stop};
+    auto x = render(c, 48000);
+    float late = 0;
+    for (size_t i = 4 * 6000 + 2000; i < x.size(); ++i) late = std::max(late, std::abs(x[i]));
+    CHECK(late < 1e-3f, "choke left the crash ringing (%.4f)", late);
+    // Every sound makes a finite, audible hit that ends.
+    for (int t = 0; t < static_cast<int>(SoundType::Count); ++t) {
+        if (static_cast<SoundType>(t) == SoundType::Sample) continue;
+        Pattern one;
+        one.tempo = 120.0f;
+        Row row; row.voice.type = static_cast<SoundType>(t); row.voice.decay = 0.3f; row.steps[0].velocity = 1.0f;
+        one.rows = {row};
+        one.numSteps = 32;
+        auto y = render(one, 150000);
+        float peak = 0, tail = 0;
+        bool finite = true;
+        for (size_t i = 0; i < y.size(); ++i) {
+            finite = finite && std::isfinite(y[i]);
+            peak = std::max(peak, std::abs(y[i]));
+            if (i > 144000) tail = std::max(tail, std::abs(y[i]));
+        }
+        CHECK(finite && peak > 0.02f && tail < 1e-3f, "%s: peak %.3f tail %.4f", soundTypeName(static_cast<SoundType>(t)), peak, tail);
+    }
 }
 
 static void testSamples() {
@@ -590,9 +679,10 @@ static void testKeys() {
         // A cut-off encoding is refused, not read past its end.
         CHECK(!Pattern::decode(enc.data(), static_cast<int>(enc.size()) - 3, d), "truncated refused");
         // Old version 1 data still loads.
-        std::vector<float> v1 = makeStarterPattern(0).encode();
-        v1[0] = 1; v1.pop_back(); v1.pop_back(); v1.pop_back();
-        CHECK(Pattern::decode(v1.data(), static_cast<int>(v1.size()), d) && d.keys.empty(), "v1 loads");
+        Pattern starter = makeStarterPattern(0);
+        std::vector<float> v1 = olderEncoding(starter, 1);
+        CHECK(Pattern::decode(v1.data(), static_cast<int>(v1.size()), d) && d.keys.empty() && d.rows.size() == starter.rows.size() &&
+              d.rows[0].steps[0].velocity == starter.rows[0].steps[0].velocity, "v1 loads");
     }
     // A note starts exactly on its step, at any block size.
     for (int block : {64, 333, 1024}) {
@@ -685,6 +775,7 @@ int main() {
     testAudioParts();
     testSong();
     testFxLanes();
+    testRollsAndNudge();
     testFills();
     testWav();
     testTiming();
