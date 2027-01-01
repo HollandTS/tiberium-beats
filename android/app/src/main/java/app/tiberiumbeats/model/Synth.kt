@@ -163,7 +163,8 @@ data class KeysPartState(
     val pan: Float = 0f,
     val mute: Boolean = false,
     val solo: Boolean = false,
-    val notes: List<NoteState> = emptyList()
+    val notes: List<NoteState> = emptyList(),
+    val inserts: List<InsertState> = emptyList()
 )
 
 private val NOTE_NAMES = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")

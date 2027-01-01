@@ -56,6 +56,16 @@ import app.tiberiumbeats.model.track
 import app.tiberiumbeats.model.withLoopData
 import app.tiberiumbeats.model.withTrack
 import app.tiberiumbeats.model.withoutLoop
+import app.tiberiumbeats.model.InsertPresets
+import app.tiberiumbeats.model.InsertState
+import app.tiberiumbeats.model.InsertType
+import app.tiberiumbeats.model.MAX_INSERTS
+import app.tiberiumbeats.model.MixTrack
+import app.tiberiumbeats.model.inserts
+import app.tiberiumbeats.model.withInserts
+import app.tiberiumbeats.model.withTrackMix
+import app.tiberiumbeats.audio.TRACKS
+import app.tiberiumbeats.audio.TRACK_METER_SIZE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -117,6 +127,10 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _meter = MutableStateFlow(0f)
     val meter: StateFlow<Float> = _meter.asStateFlow()
+
+    /** Per track: level (0..1+, falls slowly), then compressor gain reduction in dB per effect slot. */
+    private val _trackMeters = MutableStateFlow(FloatArray(TRACK_METER_SIZE))
+    val trackMeters: StateFlow<FloatArray> = _trackMeters.asStateFlow()
 
     private val _export = MutableStateFlow<ExportState>(ExportState.Idle)
     val exportState: StateFlow<ExportState> = _export.asStateFlow()
@@ -204,6 +218,7 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
             recordStarts.clear()
             pollJob?.cancel()
             _meter.value = 0f
+            _trackMeters.value = FloatArray(TRACK_METER_SIZE)
         } else {
             NativeEngine.nativePlay()
             _playing.value = true
@@ -215,11 +230,20 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
             val m = FloatArray(3)
+            val t = FloatArray(TRACK_METER_SIZE)
+            var tick = 0
             while (isActive) {
                 _step.value = NativeEngine.nativeCurrentStep()
                 _position.value = NativeEngine.nativePosition()
                 NativeEngine.nativeMeter(m)
                 _meter.value = maxOf(m[0], m[1])
+                if (++tick % 3 == 0) {   // the mixer meters, about 20 times a second
+                    NativeEngine.nativeTrackMeters(t)
+                    val old = _trackMeters.value
+                    val next = t.copyOf()
+                    for (i in 0 until TRACKS) next[i] = maxOf(t[i], old[i] * 0.8f)
+                    _trackMeters.value = next
+                }
                 delay(16)
             }
         }
@@ -672,6 +696,62 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     fun clearSong() = edit { it.copy(song = app.tiberiumbeats.model.SongState()) }
 
     // ------------------------------------------------------------ mic parts
+
+    // ------------------------------------------------------------ mixer and track effects
+
+    fun setTrackMix(track: MixTrack, volume: Float, pan: Float, keepUndo: Boolean = false) =
+        edit(keepUndo) { it.withTrackMix(track, volume, pan) }
+
+    private fun editInserts(track: MixTrack, keepUndo: Boolean = true, change: (List<InsertState>) -> List<InsertState>) =
+        edit(keepUndo) { p -> p.withInserts(track, change(p.inserts(track))) }
+
+    /** Adds an effect, or replaces slot [slot] when it is given. Returns false when the track is full. */
+    fun addInsert(track: MixTrack, insert: InsertState, slot: Int? = null): Boolean {
+        val cur = _project.value.inserts(track)
+        if (slot == null && cur.size >= MAX_INSERTS) return false
+        editInserts(track) { l ->
+            if (slot != null && slot in l.indices) l.toMutableList().also { it[slot] = insert } else l + insert
+        }
+        return true
+    }
+
+    fun addInsertType(track: MixTrack, type: InsertType, slot: Int? = null) = addInsert(track, InsertState(type.ordinal), slot)
+
+    fun useChain(track: MixTrack, chain: Int) {
+        if (chain !in InsertPresets.chains.indices) return
+        editInserts(track) { InsertPresets.chain(chain) }
+    }
+
+    fun removeInsert(track: MixTrack, slot: Int) = editInserts(track) { l ->
+        if (slot in l.indices) l.toMutableList().also { it.removeAt(slot) } else l
+    }
+
+    fun clearInserts(track: MixTrack) = editInserts(track) { emptyList() }
+
+    fun moveInsert(track: MixTrack, slot: Int, by: Int) = editInserts(track) { l ->
+        val to = slot + by
+        if (slot !in l.indices || to !in l.indices) l
+        else l.toMutableList().also { val x = it.removeAt(slot); it.add(to, x) }
+    }
+
+    fun toggleInsert(track: MixTrack, slot: Int) = editInserts(track) { l ->
+        if (slot !in l.indices) l else l.toMutableList().also { it[slot] = it[slot].copy(enabled = !it[slot].enabled) }
+    }
+
+    fun setInsertParam(track: MixTrack, slot: Int, param: Int, value: Float, keepUndo: Boolean = false) =
+        editInserts(track, keepUndo) { l ->
+            if (slot !in l.indices) l
+            else l.toMutableList().also { list ->
+                val x = list[slot]
+                val ps = List(x.kind.defaults().size) { i -> if (i == param) value else x.param(i) }
+                list[slot] = x.copy(params = ps, preset = null)
+            }
+        }
+
+    fun setInsertPreset(track: MixTrack, slot: Int, preset: InsertPresets.Preset) = editInserts(track) { l ->
+        if (slot !in l.indices) l else l.toMutableList().also { it[slot] = preset.make().copy(enabled = it[slot].enabled) }
+    }
+
 
     private fun editAudio(part: Int, keepUndo: Boolean = true, change: (AudioPartState) -> AudioPartState) = edit(keepUndo) { p ->
         if (part !in p.audio.indices) p

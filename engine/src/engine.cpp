@@ -38,6 +38,45 @@ Engine::Engine(float sampleRate, int maxBlockFrames)
 Engine::~Engine() {
     // The audio stream must be stopped before the engine is destroyed.
     for (auto& g : garbage_) g.free();
+    for (auto& f : insertFx_) delete f.load(std::memory_order_acquire);
+}
+
+// Makes sure every track effect slot has a running effect of the right type.
+// Control thread only (it allocates); the audio thread sees the new effect on its next block.
+void Engine::syncInserts(const Pattern& p) {
+    auto sync = [&](int track, const std::vector<InsertSlot>& slots) {
+        for (int k = 0; k < static_cast<int>(slots.size()) && k < kMaxInserts; ++k) {
+            std::atomic<InsertFx*>& a = insertFx_[static_cast<size_t>(track * kMaxInserts + k)];
+            InsertFx* cur = a.load(std::memory_order_acquire);
+            if (cur && cur->type() == slots[static_cast<size_t>(k)].type) continue;
+            a.store(new InsertFx(slots[static_cast<size_t>(k)].type, sr_), std::memory_order_release);
+            if (cur) retire([cur] { delete cur; });
+        }
+    };
+    sync(0, p.drumInserts);
+    for (int i = 0; i < static_cast<int>(p.keys.size()) && i < kMaxKeysParts; ++i) sync(keysTrack(i), p.keys[static_cast<size_t>(i)].inserts);
+    for (int i = 0; i < static_cast<int>(p.audio.size()) && i < kMaxAudioParts; ++i) sync(audioTrack(i), p.audio[static_cast<size_t>(i)].inserts);
+}
+
+float Engine::insertReduction(int track, int slot) const {
+    if (track < 0 || track >= kTracks || slot < 0 || slot >= kMaxInserts) return 0.0f;
+    const InsertFx* f = insertFx_[static_cast<size_t>(track * kMaxInserts + slot)].load(std::memory_order_acquire);
+    return f ? f->reductionDb() : 0.0f;
+}
+
+void Engine::runInserts(int track, const std::vector<InsertSlot>& slots, double ph0, float tempo, float* l, float* r, int n) {
+    for (int k = 0; k < static_cast<int>(slots.size()) && k < kMaxInserts; ++k) {
+        InsertFx* f = insertFx_[static_cast<size_t>(track * kMaxInserts + k)].load(std::memory_order_acquire);
+        if (f && f->type() == slots[static_cast<size_t>(k)].type) f->process(slots[static_cast<size_t>(k)], ph0, curInc_, tempo, l, r, n);
+    }
+}
+
+void Engine::meterTrack(int track, const float* l, const float* r, int n) {
+    float pk = 0.0f;
+    for (int i = 0; i < n; ++i) pk = std::max(pk, std::max(std::fabs(l[i]), std::fabs(r[i])));
+    std::atomic<float>& a = trackPeak_[static_cast<size_t>(track)];
+    float old = a.load(std::memory_order_relaxed);
+    while (pk > old && !a.compare_exchange_weak(old, pk, std::memory_order_acq_rel)) {}
 }
 
 void Engine::retire(std::function<void()> deleter) {
@@ -63,6 +102,10 @@ void Engine::setPattern(const Pattern& p) {
     next->tempo = clampf(next->tempo, 40.0f, 300.0f);
     next->swing = clampf(next->swing, 0.0f, 0.75f);
     next->prepare();   // keyboard note events, built here and not on the audio thread
+    {
+        std::lock_guard<std::mutex> lock(controlMutex_);
+        syncInserts(*next);
+    }
     {
         std::lock_guard<std::mutex> lock(controlMutex_);
         next->generation = ++generation_;
@@ -247,31 +290,30 @@ void Engine::renderClick(float* left, float* right, int frames) {
     }
 }
 
-void Engine::renderAudioParts(const Pattern* p, float* left, float* right, int frames) {
-    if (!p || curInc_ <= 0.0) return;
+void Engine::renderAudioPart(const Pattern* p, int idx, double ph0, float* left, float* right, int frames) {
+    if (!p || curInc_ <= 0.0 || idx < 0 || idx >= static_cast<int>(p->audio.size())) return;
     const double stepsPerSec = curInc_ * sr_;
-    for (const AudioPart& a : p->audio) {
-        if (a.mute || (anySolo_ && !a.solo) || a.sampleId < 0 || a.sampleId >= kMaxSamples) continue;
+    {
+        const AudioPart& a = p->audio[static_cast<size_t>(idx)];
+        if (a.mute || (anySolo_ && !a.solo) || a.sampleId < 0 || a.sampleId >= kMaxSamples) return;
         const SampleBuffer* s = samplePtrs_[a.sampleId].load(std::memory_order_acquire);
-        if (!s || s->left.size() < 2) continue;
+        if (!s || s->left.size() < 2) return;
         const float* sl = s->left.data();
         const float* sr = s->right.size() == s->left.size() ? s->right.data() : sl;
         const double rate = s->sampleRate;
         const double last = static_cast<double>(s->left.size() - 1);
         const double t0 = std::max(0.0, static_cast<double>(a.trimStart) * rate);
         const double t1 = std::min(last, static_cast<double>(a.trimEnd) * rate);
-        if (t1 <= t0) continue;
+        if (t1 <= t0) return;
         const double fade = 0.004 * rate;                 // 4 ms, in take frames
         const double partFade = 0.004 * stepsPerSec;      // 4 ms, in steps
         const double len = a.lengthSteps;
-        const float angle = (clampf(a.pan, -1.0f, 1.0f) + 1.0f) * (kPi / 4.0f);
-        const float gl = std::min(a.volume, std::cos(angle) * a.volume * 1.41421356f);
-        const float gr = std::min(a.volume, std::sin(angle) * a.volume * 1.41421356f);
+        const float gl = 1.0f, gr = 1.0f;   // volume and pan come after the track's effects
         const bool useRegions = !a.regions.empty();
         const double songLen = p->numSteps;
-        size_t& cache = regionCache_[&a - p->audio.data()];
+        size_t& cache = regionCache_[idx];
         for (int i = 0; i < frames; ++i) {
-            const double ph = stepPhase_ + i * curInc_;
+            const double ph = ph0 + i * curInc_;
             double inPart, untilEnd = 1e9;
             if (useRegions) {
                 // In a song: find the region under the play position (usually the same as last time).
@@ -307,24 +349,59 @@ void Engine::renderAudioParts(const Pattern* p, float* left, float* right, int f
     }
 }
 
+// Equal-power pan gains that keep the center at the volume.
+static void panGains(float vol, float pan, float& gl, float& gr) {
+    const float angle = (clampf(pan, -1.0f, 1.0f) + 1.0f) * (kPi / 4.0f);
+    gl = std::min(vol, std::cos(angle) * vol * 1.41421356f);
+    gr = std::min(vol, std::sin(angle) * vol * 1.41421356f);
+}
+
 void Engine::renderAll(const Pattern* p, float* left, float* right, int frames) {
-    if (p && (!p->fxLanes.empty() || drumFx_.ringing())) {
-        // The drums go through their FX lanes on their own bus first.
+    const float tempo = p ? p->tempo : 120.0f;
+    if (!p) {
+        renderVoices(left, right, frames);
+    } else {
+        // The drums: their own bus, then the FX lanes, the track effects, volume and pan.
+        float gl, gr;
+        panGains(p->drumVolume, p->drumPan, gl, gr);
+        const bool lanes = !p->fxLanes.empty() || drumFx_.ringing();
         for (int off = 0; off < frames; off += maxBlock_) {
             const int n = std::min(maxBlock_, frames - off);
+            const double ph0 = stepPhase_ + off * curInc_;
             std::fill(busL_.begin(), busL_.begin() + n, 0.0f);
             std::fill(busR_.begin(), busR_.begin() + n, 0.0f);
             renderVoices(busL_.data(), busR_.data(), n);
-            drumFx_.process(p->fxLanes, p->numSteps, stepPhase_ + off * curInc_, curInc_, busL_.data(), busR_.data(), n);
+            if (lanes) drumFx_.process(p->fxLanes, p->numSteps, ph0, curInc_, busL_.data(), busR_.data(), n);
+            runInserts(0, p->drumInserts, ph0, tempo, busL_.data(), busR_.data(), n);
             for (int i = 0; i < n; ++i) {
+                busL_[static_cast<size_t>(i)] *= gl;
+                busR_[static_cast<size_t>(i)] *= gr;
                 left[off + i] += busL_[static_cast<size_t>(i)];
                 right[off + i] += busR_[static_cast<size_t>(i)];
             }
+            meterTrack(0, busL_.data(), busR_.data(), n);
         }
-    } else {
-        renderVoices(left, right, frames);
+        // Audio parts, each on its own bus.
+        for (int a = 0; a < static_cast<int>(p->audio.size()) && a < kMaxAudioParts; ++a) {
+            const AudioPart& ap = p->audio[static_cast<size_t>(a)];
+            panGains(ap.volume, ap.pan, gl, gr);
+            for (int off = 0; off < frames; off += maxBlock_) {
+                const int n = std::min(maxBlock_, frames - off);
+                const double ph0 = stepPhase_ + off * curInc_;
+                std::fill(busL_.begin(), busL_.begin() + n, 0.0f);
+                std::fill(busR_.begin(), busR_.begin() + n, 0.0f);
+                renderAudioPart(p, a, ph0, busL_.data(), busR_.data(), n);
+                runInserts(audioTrack(a), ap.inserts, ph0, tempo, busL_.data(), busR_.data(), n);
+                for (int i = 0; i < n; ++i) {
+                    busL_[static_cast<size_t>(i)] *= gl;
+                    busR_[static_cast<size_t>(i)] *= gr;
+                    left[off + i] += busL_[static_cast<size_t>(i)];
+                    right[off + i] += busR_[static_cast<size_t>(i)];
+                }
+                meterTrack(audioTrack(a), busL_.data(), busR_.data(), n);
+            }
+        }
     }
-    renderAudioParts(p, left, right, frames);
     renderClick(left, right, frames);
     const int nk = p ? static_cast<int>(p->keys.size()) : 0;
     for (int i = 0; i < nk; ++i) {
@@ -338,10 +415,14 @@ void Engine::renderAll(const Pattern* p, float* left, float* right, int frames) 
             std::fill(scratch_.begin(), scratch_.begin() + n, 0.0f);
             std::fill(scratchR_.begin(), scratchR_.begin() + n, 0.0f);
             synths_[i].render(scratch_.data(), scratchR_.data(), n);
+            runInserts(keysTrack(i), kp.inserts, stepPhase_ + off * curInc_, tempo, scratch_.data(), scratchR_.data(), n);
             for (int j = 0; j < n; ++j) {
-                left[off + j] += scratch_[j] * gl;
-                right[off + j] += scratchR_[j] * gr;
+                scratch_[j] *= gl;
+                scratchR_[j] *= gr;
+                left[off + j] += scratch_[j];
+                right[off + j] += scratchR_[j];
             }
+            meterTrack(keysTrack(i), scratch_.data(), scratchR_.data(), n);
         }
     }
 }

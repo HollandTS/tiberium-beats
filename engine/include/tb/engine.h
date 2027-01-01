@@ -81,6 +81,16 @@ public:
     // Play position in steps since play started (for the piano roll playhead).
     float positionSteps() const { return position_.load(std::memory_order_relaxed); }
     float peakLeft() const { return peakL_.load(std::memory_order_relaxed); }
+    // Track numbers for effects and meters: 0 = drums, 1..8 = keyboard parts, 9..16 = audio parts.
+    static constexpr int kTracks = 1 + kMaxKeysParts + kMaxAudioParts;
+    static int keysTrack(int part) { return 1 + part; }
+    static int audioTrack(int part) { return 1 + kMaxKeysParts + part; }
+    // The loudest level on a track since the last call (after its effects, volume and pan).
+    float takeTrackPeak(int track) {
+        return track >= 0 && track < kTracks ? trackPeak_[track].exchange(0.0f, std::memory_order_acq_rel) : 0.0f;
+    }
+    // A compressor's gain reduction in dB on a track's effect slot, for its meter.
+    float insertReduction(int track, int slot) const;
     float peakRight() const { return peakR_.load(std::memory_order_relaxed); }
     float gainReductionDb() const { return grDb_.load(std::memory_order_relaxed); }
 
@@ -105,7 +115,11 @@ private:
     void renderAll(const Pattern* p, float* left, float* right, int frames);
     void syncParts(const Pattern* p, bool playing);
     void fireKeys(const Pattern& p, double now, bool anySolo);
-    void renderAudioParts(const Pattern* p, float* left, float* right, int frames);
+    // Adds audio part `idx` at unity gain (the caller applies its effects, volume and pan).
+    void renderAudioPart(const Pattern* p, int idx, double ph0, float* left, float* right, int frames);
+    void runInserts(int track, const std::vector<InsertSlot>& slots, double ph0, float tempo, float* l, float* r, int n);
+    void syncInserts(const Pattern& p);
+    void meterTrack(int track, const float* l, const float* r, int n);
     void renderClick(float* left, float* right, int frames);
     void retire(std::function<void()> deleter);
 
@@ -147,7 +161,9 @@ private:
     std::array<VoiceSlot, kNumVoices> voices_{};
     std::array<int, kMaxRows> nextSlot_{};
     std::vector<float> scratch_, scratchR_;
-    std::vector<float> busL_, busR_;   // the drums, before their FX lanes
+    std::vector<float> busL_, busR_;   // the drums, before their FX lanes; then each audio part
+    std::array<std::atomic<InsertFx*>, kTracks * kMaxInserts> insertFx_{};   // owned; swapped by syncInserts
+    std::array<std::atomic<float>, kTracks> trackPeak_{};
     FxRack drumFx_;
     MasterChain master_;
 

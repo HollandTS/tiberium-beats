@@ -21,7 +21,8 @@ data class AudioPartState(
     val solo: Boolean = false,
     val trimStart: Float = 0f,         // seconds into the take
     val trimEnd: Float = 1000f,        // seconds into the take
-    val nudge: Float = 0f              // seconds, + plays later
+    val nudge: Float = 0f,             // seconds, + plays later
+    val inserts: List<InsertState> = emptyList()
 )
 
 enum class SoundType(val label: String) {
@@ -104,7 +105,10 @@ data class ProjectState(
     val fxLanes: List<FxLaneState> = emptyList(), // FX lanes on the drums, for the loop on screen
     val loops: List<LoopState> = emptyList(),   // every loop's steps and notes (see Song.kt)
     val currentLoop: Int = 0,                   // the loop on screen
-    val song: SongState = SongState()
+    val song: SongState = SongState(),
+    val drumVolume: Float = 1f,                 // all the drums, after their effects
+    val drumPan: Float = 0f,
+    val drumInserts: List<InsertState> = emptyList()
 ) {
     val scaleKind: Scale get() = Scale.entries.firstOrNull { it.name == scale } ?: Scale.Minor
 
@@ -134,8 +138,13 @@ data class ProjectState(
         val mics = audio.take(MAX_AUDIO_PARTS)
         val lanes = fxLanes.take(MAX_FX_LANES)
         val laneSize = 2 + 6 + MAX_STEPS
-        val out = FloatArray(drumSize + 1 + parts.sumOf { it.size } + 1 + mics.size * 9 + 1 + lanes.size * laneSize)
-        out[0] = 5f
+        val keysIns = keys.take(MAX_KEYS_PARTS).map { it.inserts.take(MAX_INSERTS) }
+        val micIns = mics.map { it.inserts.take(MAX_INSERTS) }
+        val drumIns = drumInserts.take(MAX_INSERTS)
+        val insSize = 2 + INSERT_PARAMS
+        val mixSize = 2 + (1 + drumIns.size * insSize) + keysIns.sumOf { 1 + it.size * insSize } + micIns.sumOf { 1 + it.size * insSize }
+        val out = FloatArray(drumSize + 1 + parts.sumOf { it.size } + 1 + mics.size * 9 + 1 + lanes.size * laneSize + mixSize)
+        out[0] = 6f
         out[1] = numSteps.toFloat()
         out[2] = rows.size.toFloat()
         out[3] = tempo
@@ -185,6 +194,19 @@ data class ProjectState(
             for (i in 0 until 6) out[o++] = l.params.getOrElse(i) { 0f }
             for (i in 0 until MAX_STEPS) out[o++] = l.step(i)
         }
+        fun inserts(list: List<InsertState>) {
+            out[o++] = list.size.toFloat()
+            for (x in list) {
+                out[o++] = x.kind.ordinal.toFloat()
+                out[o++] = if (x.enabled) 1f else 0f
+                for (i in 0 until INSERT_PARAMS) out[o++] = x.param(i)
+            }
+        }
+        out[o++] = drumVolume
+        out[o++] = drumPan
+        inserts(drumIns)
+        keysIns.forEach { inserts(it) }
+        micIns.forEach { inserts(it) }
         return out
     }
 

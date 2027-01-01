@@ -7,6 +7,10 @@ fun interface ExportProgress {
     fun onProgress(fraction: Float): Boolean
 }
 
+/** Tracks: 0 drums, 1..8 keyboard parts, 9..16 mic parts. */
+const val TRACKS = 17
+const val TRACK_METER_SIZE = TRACKS * 5
+
 object NativeEngine {
     init {
         System.loadLibrary("tiberium")
@@ -20,6 +24,8 @@ object NativeEngine {
     external fun nativePreview(row: Int, velocity: Float)
     external fun nativeCurrentStep(): Int
     external fun nativeMeter(out: FloatArray)
+    /** Per track peaks, then effect gain reductions; see [TRACK_METER_SIZE]. */
+    external fun nativeTrackMeters(out: FloatArray)
     external fun nativeSetSample(id: Int, left: FloatArray, right: FloatArray?, sampleRate: Float)
     external fun nativeClearSample(id: Int)
     external fun nativeSetMaster(glue: Float, clip: Float, air: Float, monoBassHz: Float)

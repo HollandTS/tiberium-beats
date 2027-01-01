@@ -75,10 +75,26 @@ std::vector<float> Pattern::encode() const {
         for (int i = 0; i < kFxParams; ++i) d.push_back(l.p[i]);
         for (int i = 0; i < kMaxSteps; ++i) d.push_back(i < static_cast<int>(l.steps.size()) ? l.steps[static_cast<size_t>(i)] : 0.0f);
     }
+    auto inserts = [&](const std::vector<InsertSlot>& v) {
+        d.push_back(static_cast<float>(v.size()));
+        for (const InsertSlot& x : v) {
+            d.push_back(static_cast<float>(static_cast<int>(x.type)));
+            d.push_back(x.enabled ? 1.0f : 0.0f);
+            for (int i = 0; i < kInsertParams; ++i) d.push_back(x.p[i]);
+        }
+    };
+    d.push_back(drumVolume);
+    d.push_back(drumPan);
+    inserts(drumInserts);
+    for (const KeysPart& k : keys) inserts(k.inserts);
+    for (const AudioPart& a : audio) inserts(a.inserts);
     return d;
 }
 
 void Pattern::prepare() {
+    drumVolume = clampf(drumVolume, 0.0f, 1.5f);
+    drumPan = clampf(drumPan, -1.0f, 1.0f);
+    if (drumInserts.size() > static_cast<size_t>(kMaxInserts)) drumInserts.resize(kMaxInserts);
     const int maxLen = song ? kMaxSongSteps : kMaxKeysSteps;
     const size_t maxLanes = static_cast<size_t>(song ? kMaxSongFxLanes : kMaxFxLanes);
     if (fxLanes.size() > maxLanes) fxLanes.resize(maxLanes);
@@ -93,6 +109,7 @@ void Pattern::prepare() {
     for (AudioPart& a : audio) {
         a.lengthSteps = std::clamp((a.lengthSteps + 15) / 16 * 16, 16, kMaxKeysSteps);
         if (!song) a.regions.clear();
+        if (a.inserts.size() > static_cast<size_t>(kMaxInserts)) a.inserts.resize(kMaxInserts);
         for (AudioPart::Region& g : a.regions) {
             g.start = std::clamp(g.start, 0, kMaxSongSteps);
             g.length = std::clamp(g.length, 0, kMaxSongSteps - g.start);
@@ -109,6 +126,7 @@ void Pattern::prepare() {
         int len = std::clamp((k.lengthSteps + 15) / 16 * 16, 16, maxLen);
         k.lengthSteps = len;
         if (k.notes.size() > maxNotes) k.notes.resize(maxNotes);
+        if (k.inserts.size() > static_cast<size_t>(kMaxInserts)) k.inserts.resize(kMaxInserts);
         k.events.clear();
         k.events.reserve(k.notes.size() * 2);
         for (Note& n : k.notes) {
@@ -139,7 +157,7 @@ void Pattern::prepare() {
 bool Pattern::decode(const float* data, int size, Pattern& out) {
     if (!data || size < kHeaderSize) return false;
     const int version = static_cast<int>(data[0]);
-    if (version < 1 || version > 5) return false;
+    if (version < 1 || version > 6) return false;
     const int steps = static_cast<int>(data[1]);
     const int nRows = static_cast<int>(data[2]);
     if (steps < 1 || steps > kMaxSteps || nRows < 0 || nRows > kMaxRows) return false;
@@ -260,6 +278,37 @@ bool Pattern::decode(const float* data, int size, Pattern& out) {
             lane.steps.assign(p + 2 + kFxParams, p + 2 + kFxParams + kMaxSteps);
             out.fxLanes.push_back(std::move(lane));
         }
+    }
+    out.drumVolume = 1.0f;
+    out.drumPan = 0.0f;
+    out.drumInserts.clear();
+    if (version >= 6) {
+        const float* end = data + size;
+        auto readInserts = [&](std::vector<InsertSlot>& v) {
+            if (end - p < 1 || !std::isfinite(*p)) return false;
+            const int n = static_cast<int>(*p++);
+            if (n < 0 || n > kMaxInserts || end - p < static_cast<long>(n) * kInsertSize) return false;
+            v.clear();
+            for (int i = 0; i < n; ++i, p += kInsertSize) {
+                for (int j = 0; j < kInsertSize; ++j)
+                    if (!std::isfinite(p[j])) return false;
+                const int type = static_cast<int>(p[0]);
+                if (type < 0 || type >= static_cast<int>(InsertType::Count)) return false;
+                InsertSlot x;
+                x.type = static_cast<InsertType>(type);
+                x.enabled = p[1] > 0.5f;
+                for (int j = 0; j < kInsertParams; ++j) x.p[j] = p[2 + j];
+                v.push_back(x);
+            }
+            return true;
+        };
+        if (end - p < 2 || !std::isfinite(p[0]) || !std::isfinite(p[1])) return false;
+        out.drumVolume = clampf(p[0], 0.0f, 1.5f);
+        out.drumPan = clampf(p[1], -1.0f, 1.0f);
+        p += 2;
+        if (!readInserts(out.drumInserts)) return false;
+        for (KeysPart& k : out.keys) if (!readInserts(k.inserts)) return false;
+        for (AudioPart& a : out.audio) if (!readInserts(a.inserts)) return false;
     }
     out.prepare();
     return true;

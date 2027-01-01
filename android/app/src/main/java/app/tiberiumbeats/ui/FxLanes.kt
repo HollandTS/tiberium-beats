@@ -341,7 +341,7 @@ private fun FxLaneDialog(vm: BeatViewModel, index: Int, lane: FxLaneState, laneC
 }
 
 @Composable
-private fun FxParamControl(def: FxParam, value: Float, onStart: () -> Unit, onChange: (Float) -> Unit) {
+internal fun FxParamControl(def: FxParam, value: Float, onStart: () -> Unit, onChange: (Float) -> Unit) {
     val options = def.options
     if (options != null) {
         var menu by remember { mutableStateOf(false) }
@@ -361,8 +361,9 @@ private fun FxParamControl(def: FxParam, value: Float, onStart: () -> Unit, onCh
         }
     } else {
         LabeledSlider(def.label, value, def.min..def.max, { v ->
-            if (def.whole) "${v.roundToInt()}${def.unit}" else if (def.max > 2f) "${"%.1f".format(v)}${def.unit}"
-            else "${(v * 100).roundToInt()}%"
+            if (def.whole) "${v.roundToInt()}${def.unit}"
+            else if (def.unit.isEmpty() && def.min >= 0f && def.max <= 2f) "${(v * 100).roundToInt()}%"
+            else "${"%.1f".format(v)}${def.unit}"
         }, onStart = onStart) { onChange(if (def.whole) it.roundToInt().toFloat() else it) }
     }
 }

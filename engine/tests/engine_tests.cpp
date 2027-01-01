@@ -82,11 +82,13 @@ static std::vector<float> olderEncoding(const Pattern& p, int version) {
     const int nRows = static_cast<int>(p.rows.size());
     for (int r = 0; r < nRows; ++r) {
         const float* row = e.data() + Pattern::kHeaderSize + r * Pattern::kRowSize;
+        if (version >= 5) { out.insert(out.end(), row, row + Pattern::kRowSize); continue; }
         out.insert(out.end(), row, row + 10);
         for (int s = 0; s < kMaxSteps; ++s) { out.push_back(row[12 + s * 4]); out.push_back(row[13 + s * 4]); }
     }
     std::vector<float> rest(e.begin() + Pattern::kHeaderSize + nRows * Pattern::kRowSize, e.end());
-    // rest = [keys..., audio..., lanes...]; drop what the old version lacks (only empty parts are supported here)
+    // rest = [keys..., audio..., lanes..., mixer...]; drop what the old version lacks (only empty parts are supported here)
+    if (version <= 5) for (size_t i = 0; i < 3 + p.keys.size() + p.audio.size(); ++i) rest.pop_back();
     if (version <= 3) rest.pop_back();   // lane count
     if (version <= 2) rest.pop_back();   // audio count
     if (version <= 1) rest.pop_back();   // keys count
@@ -100,7 +102,7 @@ static void testPatternCodec() {
     p.rows[2].pan = -0.5f;
     p.rows[1].steps[3].probability = 0.25f;
     std::vector<float> enc = p.encode();
-    CHECK(static_cast<int>(enc.size()) == Pattern::kHeaderSize + 4 * Pattern::kRowSize + 3, "size %zu", enc.size());
+    CHECK(static_cast<int>(enc.size()) == Pattern::kHeaderSize + 4 * Pattern::kRowSize + 6, "size %zu", enc.size());
     Pattern q;
     CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), q), "decode failed");
     CHECK(q.rows.size() == p.rows.size(), "rows");
@@ -256,7 +258,7 @@ static void testAudioParts() {
         }
         CHECK(!Pattern::decode(enc.data(), static_cast<int>(enc.size()) - 2, d), "truncated audio refused");
         std::vector<float> bad = enc;
-        bad[bad.size() - 10] = 999.0f;  // sample id out of range
+        bad[bad.size() - 14] = 999.0f;  // sample id out of range
         CHECK(Pattern::decode(bad.data(), static_cast<int>(bad.size()), d) && d.audio[0].sampleId == -1,
               "bad sample id made safe");
         std::vector<float> v2 = olderEncoding(makeStarterPattern(0), 2);
@@ -448,7 +450,7 @@ static void testFxLanes() {
     CHECK(d.fxLanes.size() == 1 && d.fxLanes[0].type == FxType::Stutter && d.fxLanes[0].p[0] == 4.0f &&
           d.fxLanes[0].steps[0] == 1.0f && d.fxLanes[0].steps[1] == 0.0f, "lane kept");
     std::vector<float> bad = enc;
-    bad[bad.size() - Pattern::kLaneSize] = 99.0f;
+    bad[bad.size() - 3 - Pattern::kLaneSize] = 99.0f;
     CHECK(!Pattern::decode(bad.data(), static_cast<int>(bad.size()), d), "unknown lane type refused");
     std::vector<float> v3 = olderEncoding(makeStarterPattern(0), 3);
     CHECK(Pattern::decode(v3.data(), static_cast<int>(v3.size()), d) && d.fxLanes.empty(), "v3 loads");
@@ -544,6 +546,77 @@ static void testRollsAndNudge() {
             if (i > 144000) tail = std::max(tail, std::abs(y[i]));
         }
         CHECK(finite && peak > 0.02f && tail < 1e-3f, "%s: peak %.3f tail %.4f", soundTypeName(static_cast<SoundType>(t)), peak, tail);
+    }
+}
+
+static void testTrackEffects() {
+    std::printf("track effects and mixer\n");
+    const float sr = 48000.0f;
+    // Codec round trip.
+    Pattern p = makeStarterPattern(0);
+    p.drumVolume = 0.5f;
+    p.drumPan = -0.25f;
+    InsertSlot eq; eq.type = InsertType::EQ; insertDefaults(eq.type, eq.p); eq.p[0] = 200.0f;
+    InsertSlot verb; verb.type = InsertType::Reverb; insertDefaults(verb.type, verb.p); verb.enabled = false;
+    p.drumInserts = {eq, verb};
+    KeysPart k; k.inserts = {verb};
+    p.keys.push_back(k);
+    AudioPart a; a.inserts = {eq};
+    p.audio.push_back(a);
+    std::vector<float> enc = p.encode();
+    Pattern d;
+    CHECK(Pattern::decode(enc.data(), static_cast<int>(enc.size()), d), "decode with inserts");
+    CHECK(d.drumVolume == 0.5f && d.drumPan == -0.25f, "drum mix kept");
+    CHECK(d.drumInserts.size() == 2 && d.drumInserts[0].type == InsertType::EQ && d.drumInserts[0].p[0] == 200.0f &&
+          !d.drumInserts[1].enabled, "drum inserts kept");
+    CHECK(d.keys.size() == 1 && d.keys[0].inserts.size() == 1 && d.keys[0].inserts[0].type == InsertType::Reverb, "keys insert kept");
+    CHECK(d.audio.size() == 1 && d.audio[0].inserts.size() == 1, "audio insert kept");
+    CHECK(!Pattern::decode(enc.data(), static_cast<int>(enc.size()) - 2, d), "truncated inserts refused");
+    std::vector<float> v5 = olderEncoding(makeStarterPattern(0), 5);
+    CHECK(Pattern::decode(v5.data(), static_cast<int>(v5.size()), d) && d.drumVolume == 1.0f && d.drumInserts.empty(), "v5 loads");
+    // The drum volume and a drum effect change the sound, and the track meter sees it.
+    auto level = [&](Pattern q) {
+        Engine e(sr, 1024);
+        e.setPattern(q);
+        e.play();
+        auto x = renderMono(e, 24000, 256);
+        float pk = 0;
+        for (float v : x) pk = std::max(pk, std::abs(v));
+        return std::make_pair(pk, e.takeTrackPeak(0));
+    };
+    Pattern beat = makeStarterPattern(0);
+    auto loud = level(beat);
+    CHECK(loud.first > 0.05f && loud.second > 0.05f, "beat level %.3f meter %.3f", loud.first, loud.second);
+    Pattern off = beat; off.drumVolume = 0.0f;
+    auto quiet = level(off);
+    CHECK(quiet.first < 1e-4f, "drum volume 0 left %.5f", quiet.first);
+    Pattern cut = beat;
+    InsertSlot down; down.type = InsertType::Util; insertDefaults(down.type, down.p); down.p[0] = -24.0f;
+    cut.drumInserts = {down};
+    auto softer = level(cut);
+    CHECK(softer.first < loud.first * 0.2f, "drum effect did not turn it down (%.3f vs %.3f)", softer.first, loud.first);
+    // A song keeps the first loop's mixer.
+    Song song;
+    song.patterns = {cut, beat};
+    song.drums = {Clip{0, 16, 0}, Clip{16, 16, 1}};
+    Pattern flat = song.flatten();
+    CHECK(flat.drumInserts.size() == 1 && flat.drumInserts[0].p[0] == -24.0f, "song keeps drum effects");
+    std::vector<float> se = song.encode();
+    Song back;
+    CHECK(Song::decode(se.data(), static_cast<int>(se.size()), back) && back.patterns[0].drumInserts.size() == 1, "song codec keeps effects");
+    // Changing an effect's type on the fly is safe.
+    Engine e(sr, 512);
+    Pattern q = beat;
+    for (int t = 0; t < static_cast<int>(InsertType::Count); ++t) {
+        InsertSlot x; x.type = static_cast<InsertType>(t); insertDefaults(x.type, x.p);
+        q.drumInserts = {x, x};
+        e.setPattern(q);
+        e.play();
+        auto out = renderMono(e, 4096, 256);
+        bool ok = true;
+        for (float v : out) ok = ok && std::isfinite(v) && std::abs(v) < 8.0f;
+        CHECK(ok, "effect type %d plays cleanly on the drums", t);
+        e.collectGarbage();
     }
 }
 
@@ -776,6 +849,7 @@ int main() {
     testSong();
     testFxLanes();
     testRollsAndNudge();
+    testTrackEffects();
     testFills();
     testWav();
     testTiming();

@@ -7,6 +7,7 @@
 #include <vector>
 #include "tb/drum_voice.h"
 #include "tb/fx_lanes.h"
+#include "tb/inserts.h"
 #include "tb/synth.h"
 
 namespace tb {
@@ -57,6 +58,7 @@ struct KeysPart {
     bool mute = false;
     bool solo = false;
     std::vector<Note> notes;
+    std::vector<InsertSlot> inserts;   // track effects, up to kMaxInserts
 
     // Filled by Pattern::prepare(): note on/off events sorted by time.
     struct Event { float pos; int pitch; float velocity; bool on; };
@@ -83,6 +85,7 @@ struct AudioPart {
     // beginning and repeats it every lengthSteps. Empty = it loops all the time.
     struct Region { int start = 0; int length = 16; };
     std::vector<Region> regions;
+    std::vector<InsertSlot> inserts;   // track effects, up to kMaxInserts
 };
 
 // Every step is a 1/16 note. 16 steps = 1 bar of 4/4.
@@ -95,6 +98,9 @@ struct Pattern {
     std::vector<KeysPart> keys;  // up to kMaxKeysParts
     std::vector<AudioPart> audio;  // up to kMaxAudioParts
     std::vector<FxLane> fxLanes;   // on the drums, up to kMaxFxLanes (kMaxSongFxLanes in a song)
+    float drumVolume = 1.0f;       // the drums as a whole, after their effects
+    float drumPan = 0.0f;
+    std::vector<InsertSlot> drumInserts;
     uint64_t generation = 0;     // set by the engine; changes with every edit
     // True when this holds a whole song (made by Song::flatten): numSteps can
     // then be up to kMaxSongSteps and parts can be as long as the song.
@@ -117,7 +123,11 @@ struct Pattern {
     // Version 5 makes a row: [soundType, sampleId, volume, pan, tune, decay, tone,
     //   drive, mute, solo, snap, choke, then kMaxSteps x (velocity, probability,
     //   ratchet, nudge)]
-    static constexpr int kVersion = 5;
+    // Version 6 adds, after the lanes: [drumVolume, drumPan, numDrumInserts, inserts...,
+    //   then for each keyboard part: numInserts, inserts..., then for each audio part:
+    //   numInserts, inserts...], an insert being (type, enabled, kInsertParams settings).
+    static constexpr int kVersion = 6;
+    static constexpr int kInsertSize = 2 + kInsertParams;
     static constexpr int kRowSizeV4 = 10 + kMaxSteps * 2;
     static constexpr int kLaneSize = 2 + kFxParams + kMaxSteps;
     static constexpr int kAudioPartSize = 9;

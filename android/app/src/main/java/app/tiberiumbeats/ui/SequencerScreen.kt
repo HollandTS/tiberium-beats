@@ -35,6 +35,7 @@ import app.tiberiumbeats.model.loopCount
 import app.tiberiumbeats.model.MAX_LOOPS
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileDownload
@@ -101,7 +102,9 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (Int) -> Unit, onOpenSong: () -> Unit) {
+fun SequencerScreen(
+    vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (Int) -> Unit, onOpenSong: () -> Unit, onOpenMixer: () -> Unit
+) {
     val project by vm.project.collectAsState()
     val playing by vm.playing.collectAsState()
     val step by vm.currentStep.collectAsState()
@@ -134,6 +137,9 @@ fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (In
         if (playing && pageCount > 1 && step >= 0) page = step / perPage
     }
     val actions: @Composable RowScope.() -> Unit = {
+        IconButton(onClick = onOpenMixer) {
+            Icon(Icons.Filled.Equalizer, contentDescription = "Mixer and effects")
+        }
         IconButton(onClick = vm::undo, enabled = canUndo) {
             Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
         }
@@ -160,6 +166,7 @@ fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (In
                     DropdownMenuItem(text = { Text(n) }, onClick = { vm.loadStarter(i); menu = false })
                 }
                 HorizontalDivider()
+                DropdownMenuItem(text = { Text("Mixer and effects") }, onClick = { menu = false; onOpenMixer() })
                 DropdownMenuItem(text = { Text("Master sound") }, onClick = { showMaster = true; menu = false })
                 DropdownMenuItem(text = { Text("About") }, onClick = { showAbout = true; menu = false })
             }

@@ -59,6 +59,20 @@ TB_JNI(void, nativeMeter)(JNIEnv* env, jobject, jfloatArray out) {
     if (out && env->GetArrayLength(out) >= 3) env->SetFloatArrayRegion(out, 0, 3, v);
 }
 
+// Fills out with, for each track (0 drums, 1..8 keyboard parts, 9..16 mic parts), its peak level
+// since the last call, then for each track its effect slots' gain reduction in dB.
+TB_JNI(void, nativeTrackMeters)(JNIEnv* env, jobject, jfloatArray out) {
+    constexpr int kT = tb::Engine::kTracks;
+    float v[kT * (1 + tb::kMaxInserts)];
+    auto e = host().engine();
+    for (int t = 0; t < kT; ++t) {
+        v[t] = e->takeTrackPeak(t);
+        for (int k = 0; k < tb::kMaxInserts; ++k) v[kT + t * tb::kMaxInserts + k] = e->insertReduction(t, k);
+    }
+    const int n = static_cast<int>(sizeof(v) / sizeof(v[0]));
+    if (out && env->GetArrayLength(out) >= n) env->SetFloatArrayRegion(out, 0, n, v);
+}
+
 TB_JNI(void, nativeSetSample)(JNIEnv* env, jobject, jint id, jfloatArray left, jfloatArray right,
                                jfloat sampleRate) {
     auto s = std::make_shared<tb::SampleBuffer>();
