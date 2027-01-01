@@ -54,7 +54,9 @@ void Engine::collectGarbage() {
 void Engine::setPattern(const Pattern& p) {
     auto next = std::make_unique<Pattern>(p);
     if (next->rows.size() > static_cast<size_t>(kMaxRows)) next->rows.resize(kMaxRows);
-    next->numSteps = std::clamp(next->numSteps, 1, kMaxSteps);
+    next->numSteps = std::clamp(next->numSteps, 1, next->song ? kMaxSongSteps : kMaxSteps);
+    for (Row& r : next->rows)
+        if (r.steps.size() < static_cast<size_t>(next->numSteps)) r.steps.resize(next->numSteps);
     next->tempo = clampf(next->tempo, 40.0f, 300.0f);
     next->swing = clampf(next->swing, 0.0f, 0.75f);
     next->prepare();   // keyboard note events, built here and not on the audio thread
@@ -236,9 +238,29 @@ void Engine::renderAudioParts(const Pattern* p, float* left, float* right, int f
         const float angle = (clampf(a.pan, -1.0f, 1.0f) + 1.0f) * (kPi / 4.0f);
         const float gl = std::min(a.volume, std::cos(angle) * a.volume * 1.41421356f);
         const float gr = std::min(a.volume, std::sin(angle) * a.volume * 1.41421356f);
+        const bool useRegions = !a.regions.empty();
+        const double songLen = p->numSteps;
+        size_t& cache = regionCache_[&a - p->audio.data()];
         for (int i = 0; i < frames; ++i) {
             const double ph = stepPhase_ + i * curInc_;
-            const double inPart = ph - std::floor(ph / len) * len;
+            double inPart, untilEnd = 1e9;
+            if (useRegions) {
+                // In a song: find the region under the play position (usually the same as last time).
+                const double s = ph - std::floor(ph / songLen) * songLen;
+                if (cache >= a.regions.size() || s < a.regions[cache].start ||
+                    s >= a.regions[cache].start + a.regions[cache].length) {
+                    cache = a.regions.size();
+                    for (size_t g = 0; g < a.regions.size(); ++g)
+                        if (s >= a.regions[g].start && s < a.regions[g].start + a.regions[g].length) { cache = g; break; }
+                    if (cache == a.regions.size()) continue;
+                }
+                const AudioPart::Region& g = a.regions[cache];
+                const double inRegion = s - g.start;
+                inPart = inRegion - std::floor(inRegion / len) * len;
+                untilEnd = g.start + g.length - s;
+            } else {
+                inPart = ph - std::floor(ph / len) * len;
+            }
             const double x = (inPart / stepsPerSec - a.nudge) * rate;
             if (x < t0 || x >= t1) continue;
             const int64_t xi = static_cast<int64_t>(x);
@@ -247,6 +269,7 @@ void Engine::renderAudioParts(const Pattern* p, float* left, float* right, int f
             if (x - t0 < fade) g = (x - t0) / fade;
             if (t1 - x < fade) g = std::min(g, (t1 - x) / fade);
             if (len - inPart < partFade) g = std::min(g, (len - inPart) / partFade);
+            if (untilEnd < partFade) g = std::min(g, untilEnd / partFade);
             const float vl = sl[xi] + (sl[xi + 1] - sl[xi]) * fr;
             const float vr = sr[xi] + (sr[xi + 1] - sr[xi]) * fr;
             left[i] += vl * static_cast<float>(g) * gl;

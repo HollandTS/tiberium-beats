@@ -44,6 +44,13 @@ object NativeEngine {
     external fun nativeFactoryPatch(index: Int): FloatArray?
     external fun nativeTableShape(table: Int, pos: Float, points: Int): FloatArray?
 
+    // Song
+    external fun nativeSetSong(data: FloatArray): Boolean
+    external fun nativeExportSong(
+        data: FloatArray, sampleRate: Int, bitDepth: Int, targetLufs: Float, normalize: Boolean,
+        path: String, progress: ExportProgress?
+    ): FloatArray?
+
     // Mic recording
     external fun nativeInputStart(): Boolean
     external fun nativeInputStop()

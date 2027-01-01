@@ -166,6 +166,7 @@ private:
     // audio parts, metronome and the recording marker
     double curInc_ = 0.0;        // steps per frame in this block (0 when stopped)
     bool anySolo_ = false;
+    size_t regionCache_[kMaxAudioParts] = {};   // last song region each audio part was in
     std::atomic<double> clickUntil_{-1.0};
     struct Click { int left = 0; float phase = 0, inc = 0, amp = 0; } click_;
     std::atomic<double> markerStep_{-1.0};

@@ -14,7 +14,8 @@ add_library(tb_engine STATIC
     src/wav_writer.cpp
     src/wavetable.cpp
     src/synth.cpp
-    src/recorder.cpp)
+    src/recorder.cpp
+    src/song.cpp)
 target_include_directories(tb_engine PUBLIC include)
 if(NOT MSVC)
     target_compile_options(tb_engine PRIVATE -Wall -Wextra -O2)

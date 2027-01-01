@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "tb/engine.h"
+#include "tb/song.h"
 #include "tb/wav_writer.h"
 
 using namespace tb;
@@ -321,6 +322,93 @@ static void testAudioParts() {
     }
 }
 
+static void testSong() {
+    std::printf("song timeline\n");
+    const float sr = 48000.0f;
+    // Loop A: kick on every beat. Loop B: kick only on step 1. Both have a keys part and a mic part.
+    Pattern a = singleHit(SoundType::Kick, 4, 120.0f);
+    Pattern b = a;
+    for (int s = 1; s < 16; ++s) b.rows[0].steps[s].velocity = 0.0f;
+    KeysPart ka; ka.notes = {{0, 2, 60, 1.0f}, {8, 2, 64, 1.0f}};
+    KeysPart kb; kb.lengthSteps = 32; kb.notes = {{4, 20, 55, 1.0f}};
+    a.keys.push_back(ka); b.keys.push_back(kb);
+    AudioPart mic; mic.sampleId = kAudioSampleBase; mic.volume = 1.0f;
+    a.audio.push_back(mic); b.audio.push_back(mic);
+    Song song;
+    song.patterns = {a, b};
+    song.drums = {{0, 32, 0}, {32, 16, 1}, {64, 16, 0}};   // A A B (gap) A
+    song.keys = {{{0, 16, 0}, {16, 24, 1}}};
+    song.audio = {{{32, 16, 0}}};
+    CHECK(song.lengthSteps() == 80, "song length %d", song.lengthSteps());
+    Pattern f = song.flatten();
+    CHECK(f.song && f.numSteps == 80, "flattened %d steps", f.numSteps);
+    int hits = 0;
+    for (int s = 0; s < 80; ++s) hits += f.rows[0].steps[s].velocity > 0;
+    CHECK(hits == 8 + 1 + 0 + 4, "drum hits %d", hits);
+    CHECK(f.rows[0].steps[36].velocity == 0 && f.rows[0].steps[32].velocity > 0 && f.rows[0].steps[52].velocity == 0, "loop B on bar 3");
+    // Keys: A's two notes, then B's note at 16+4, cut at the block end (16 + 24 = 40).
+    CHECK(f.keys[0].notes.size() == 3, "keys notes %zu", f.keys[0].notes.size());
+    if (f.keys[0].notes.size() == 3) {
+        CHECK(f.keys[0].notes[2].start == 20.0f && f.keys[0].notes[2].length == 20.0f, "note cut at block end (%.1f, %.1f)",
+              f.keys[0].notes[2].start, f.keys[0].notes[2].length);
+    }
+    CHECK(f.audio[0].regions.size() == 1 && f.audio[0].regions[0].start == 32, "mic region");
+    // Codec round trip.
+    std::vector<float> enc = song.encode();
+    Song d;
+    CHECK(Song::decode(enc.data(), static_cast<int>(enc.size()), d), "song decodes");
+    CHECK(d.patterns.size() == 2 && d.drums.size() == 3 && d.keys.size() == 1 && d.audio.size() == 1 &&
+          d.keys[0].size() == 2 && d.drums[1].pattern == 1, "song layout kept");
+    CHECK(!Song::decode(enc.data(), static_cast<int>(enc.size()) - 4, d), "truncated song refused");
+    std::vector<float> bad = enc;
+    bad[1] = 0;
+    CHECK(!Song::decode(bad.data(), static_cast<int>(bad.size()), d), "song without loops refused");
+
+    // The engine plays the flattened song: kicks where the blocks say, then the song loops.
+    Engine e(sr, 1024);
+    MasterSettings m; m.glueAmount = 0.0f; m.airDb = 0.0f;
+    e.setMaster(m);
+    Pattern drumsOnly = f;
+    drumsOnly.keys.clear();
+    drumsOnly.audio.clear();
+    e.setPattern(drumsOnly);
+    e.play();
+    std::vector<float> x = renderMono(e, static_cast<long>(sr * 11.0), 256);   // 80 steps = 10 s
+    auto on = onsets(x, 0.002f, 3000);
+    const int lat = [&] { MasterChain mc; mc.prepare(sr); return mc.latencyFrames(); }();
+    CHECK(on.size() == 15, "song kicks %zu", on.size());
+    if (on.size() == 15) {
+        CHECK(std::labs(on[8] - (32 * 6000 + lat)) <= 2, "loop B kick at %ld", on[8]);
+        CHECK(std::labs(on[9] - (64 * 6000 + lat)) <= 2, "after the gap at %ld", on[9]);
+        CHECK(std::labs(on[13] - (80 * 6000 + lat)) <= 2, "song loops at %ld", on[13]);
+    }
+    // A mic take only sounds inside its block.
+    Engine e2(sr, 1024);
+    e2.setMaster(m);
+    e2.setSample(kAudioSampleBase, burstTake(2.0, 0.25, sr));
+    Pattern micOnly = f;
+    micOnly.rows.clear();
+    micOnly.keys.clear();
+    e2.setPattern(micOnly);
+    e2.play();
+    x = renderMono(e2, static_cast<long>(sr * 10.0), 256);
+    on = onsets(x, 0.002f, 3000);
+    CHECK(on.size() == 1 && std::labs(on[0] - ((32 + 2) * 6000 + lat)) <= 2, "mic only in its block (%zu, %ld)", on.size(),
+          on.empty() ? -1L : on[0]);
+    // The keys part plays its notes in the song too.
+    Engine e3(sr, 1024);
+    e3.setMaster(m);
+    Pattern keysOnly = f;
+    keysOnly.rows.clear();
+    keysOnly.audio.clear();
+    keysOnly.keys[0].patch[kE1A] = 0.0f;
+    e3.setPattern(keysOnly);
+    e3.play();
+    x = renderMono(e3, static_cast<long>(sr * 6.0), 256);
+    on = onsets(x, 0.002f, 1500);
+    CHECK(on.size() >= 3, "song notes %zu", on.size());
+}
+
 static void testSamples() {
     std::printf("sample rows\n");
     const float sr = 48000.0f;
@@ -546,6 +634,7 @@ int main() {
     testPatternCodec();
     testKeys();
     testAudioParts();
+    testSong();
     testFills();
     testWav();
     testTiming();

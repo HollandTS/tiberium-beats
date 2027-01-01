@@ -28,7 +28,8 @@ std::vector<float> Pattern::encode() const {
         d.push_back(r.voice.drive);
         d.push_back(r.mute ? 1.0f : 0.0f);
         d.push_back(r.solo ? 1.0f : 0.0f);
-        for (const Step& s : r.steps) {
+        for (int i = 0; i < kMaxSteps; ++i) {
+            const Step s = i < static_cast<int>(r.steps.size()) ? r.steps[i] : Step{};
             d.push_back(s.velocity);
             d.push_back(s.probability);
         }
@@ -67,9 +68,18 @@ std::vector<float> Pattern::encode() const {
 }
 
 void Pattern::prepare() {
+    const int maxLen = song ? kMaxSongSteps : kMaxKeysSteps;
+    const size_t maxNotes = static_cast<size_t>(song ? kMaxSongNotes : kMaxNotesPerPart);
+    for (Row& r : rows)
+        if (r.steps.size() < static_cast<size_t>(kMaxSteps)) r.steps.resize(kMaxSteps);
     if (audio.size() > static_cast<size_t>(kMaxAudioParts)) audio.resize(kMaxAudioParts);
     for (AudioPart& a : audio) {
         a.lengthSteps = std::clamp((a.lengthSteps + 15) / 16 * 16, 16, kMaxKeysSteps);
+        if (!song) a.regions.clear();
+        for (AudioPart::Region& g : a.regions) {
+            g.start = std::clamp(g.start, 0, kMaxSongSteps);
+            g.length = std::clamp(g.length, 0, kMaxSongSteps - g.start);
+        }
         if (a.sampleId < 0 || a.sampleId >= 64) a.sampleId = -1;
         a.volume = clampf(a.volume, 0.0f, 1.5f);
         a.pan = clampf(a.pan, -1.0f, 1.0f);
@@ -79,9 +89,9 @@ void Pattern::prepare() {
     }
     if (keys.size() > static_cast<size_t>(kMaxKeysParts)) keys.resize(kMaxKeysParts);
     for (KeysPart& k : keys) {
-        int len = std::clamp((k.lengthSteps + 15) / 16 * 16, 16, kMaxKeysSteps);
+        int len = std::clamp((k.lengthSteps + 15) / 16 * 16, 16, maxLen);
         k.lengthSteps = len;
-        if (k.notes.size() > static_cast<size_t>(kMaxNotesPerPart)) k.notes.resize(kMaxNotesPerPart);
+        if (k.notes.size() > maxNotes) k.notes.resize(maxNotes);
         k.events.clear();
         k.events.reserve(k.notes.size() * 2);
         for (Note& n : k.notes) {

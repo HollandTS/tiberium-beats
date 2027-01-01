@@ -8,6 +8,7 @@
 
 #include "audio_stream.h"
 #include "tb/engine.h"
+#include "tb/song.h"
 #include "tb/synth.h"
 #include "tb/wavetable.h"
 #include "tb/wav_writer.h"
@@ -84,13 +85,8 @@ TB_JNI(void, nativeCollectGarbage)(JNIEnv*, jobject) { host().engine()->collectG
 
 // Renders the whole song to a WAV file. Returns [lufs, truePeakDb, seconds],
 // or null if it failed or was cancelled.
-TB_JNI(jfloatArray, nativeExport)(JNIEnv* env, jobject, jfloatArray patternData, jint bars, jint sampleRate,
-                                  jint bitDepth, jfloat targetLufs, jboolean normalize, jstring path,
-                                  jobject progress) {
-    std::vector<float> v = toVector(env, patternData);
-    tb::Pattern p;
-    if (!tb::Pattern::decode(v.data(), static_cast<int>(v.size()), p)) return nullptr;
-
+static jfloatArray exportPattern(JNIEnv* env, const tb::Pattern& p, jint bars, jint sampleRate, jint bitDepth,
+                                 jfloat targetLufs, jboolean normalize, jstring path, jobject progress) {
     auto e = host().engine();
     std::array<std::shared_ptr<const tb::SampleBuffer>, tb::kMaxSamples> samples{};
     for (int i = 0; i < tb::kMaxSamples; ++i) samples[i] = e->sample(i);
@@ -131,6 +127,36 @@ TB_JNI(jfloatArray, nativeExport)(JNIEnv* env, jobject, jfloatArray patternData,
     jfloatArray result = env->NewFloatArray(3);
     env->SetFloatArrayRegion(result, 0, 3, out);
     return result;
+}
+
+TB_JNI(jfloatArray, nativeExport)(JNIEnv* env, jobject, jfloatArray patternData, jint bars, jint sampleRate,
+                                  jint bitDepth, jfloat targetLufs, jboolean normalize, jstring path,
+                                  jobject progress) {
+    std::vector<float> v = toVector(env, patternData);
+    tb::Pattern p;
+    if (!tb::Pattern::decode(v.data(), static_cast<int>(v.size()), p)) return nullptr;
+    return exportPattern(env, p, bars, sampleRate, bitDepth, targetLufs, normalize, path, progress);
+}
+
+// ------------------------------------------------------------------ song
+
+// Plays the song (loops on the timeline) instead of one loop.
+TB_JNI(jboolean, nativeSetSong)(JNIEnv* env, jobject, jfloatArray data) {
+    std::vector<float> v = toVector(env, data);
+    tb::Song song;
+    if (!tb::Song::decode(v.data(), static_cast<int>(v.size()), song)) return JNI_FALSE;
+    host().engine()->setPattern(song.flatten());
+    return JNI_TRUE;
+}
+
+// Renders the whole song to a WAV file, like nativeExport.
+TB_JNI(jfloatArray, nativeExportSong)(JNIEnv* env, jobject, jfloatArray data, jint sampleRate, jint bitDepth,
+                                      jfloat targetLufs, jboolean normalize, jstring path, jobject progress) {
+    std::vector<float> v = toVector(env, data);
+    tb::Song song;
+    if (!tb::Song::decode(v.data(), static_cast<int>(v.size()), song)) return nullptr;
+    tb::Pattern p = song.flatten();
+    return exportPattern(env, p, p.numSteps / 16, sampleRate, bitDepth, targetLufs, normalize, path, progress);
 }
 
 // ------------------------------------------------------------------ keyboard parts and synth

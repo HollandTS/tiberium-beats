@@ -12,6 +12,9 @@ namespace tb {
 
 constexpr int kMaxSteps = 32;
 constexpr int kMaxRows = 16;
+constexpr int kMaxSongBars = 128;
+constexpr int kMaxSongSteps = kMaxSongBars * 16;  // a whole song, when a Pattern holds one
+constexpr int kMaxSongNotes = 16384;             // notes per part in a whole song
 
 struct Step {
     float velocity = 0.0f;     // 0 = off, else 0..1
@@ -25,7 +28,7 @@ struct Row {
     float pan = 0.0f;      // -1 (left) .. +1 (right)
     bool mute = false;
     bool solo = false;
-    std::array<Step, kMaxSteps> steps{};
+    std::vector<Step> steps = std::vector<Step>(kMaxSteps);  // a song can hold more
 };
 
 // One note in a keyboard part. Times are in steps (1 step = a 1/16 note).
@@ -71,6 +74,11 @@ struct AudioPart {
     float trimStart = 0.0f;        // seconds into the take: silent before this
     float trimEnd = 1e6f;          // seconds into the take: silent after this
     float nudge = 0.0f;            // seconds: moves the take later (+) or earlier (-)
+
+    // Only in a song: where the take plays. Each region starts the take from its
+    // beginning and repeats it every lengthSteps. Empty = it loops all the time.
+    struct Region { int start = 0; int length = 16; };
+    std::vector<Region> regions;
 };
 
 // Every step is a 1/16 note. 16 steps = 1 bar of 4/4.
@@ -83,6 +91,9 @@ struct Pattern {
     std::vector<KeysPart> keys;  // up to kMaxKeysParts
     std::vector<AudioPart> audio;  // up to kMaxAudioParts
     uint64_t generation = 0;     // set by the engine; changes with every edit
+    // True when this holds a whole song (made by Song::flatten): numSteps can
+    // then be up to kMaxSongSteps and parts can be as long as the song.
+    bool song = false;
 
     // Checks the keyboard parts and builds their event lists (swing included).
     void prepare();

@@ -16,6 +16,7 @@ sealed interface Screen {
     data class Keys(val part: Int) : Screen
     data class Sound(val part: Int) : Screen
     data class Mic(val part: Int) : Screen
+    data object Song : Screen
 }
 
 @Composable
@@ -40,7 +41,9 @@ fun AppRoot(vm: BeatViewModel) {
         }
     }
     when (val s = screen) {
-        Screen.Loop -> SequencerScreen(vm, onOpenPart = { screen = Screen.Keys(it) }, onOpenMic = { screen = Screen.Mic(it) })
+        Screen.Loop -> SequencerScreen(vm, onOpenPart = { screen = Screen.Keys(it) }, onOpenMic = { screen = Screen.Mic(it) },
+            onOpenSong = { screen = Screen.Song })
+        Screen.Song -> SongScreen(vm, onBack = { screen = Screen.Loop }, onOpenLoop = { screen = Screen.Loop })
         is Screen.Mic -> MicScreen(vm, s.part, onBack = { screen = Screen.Loop })
         is Screen.Keys -> KeysScreen(vm, s.part, onBack = { screen = Screen.Loop }, onSound = { screen = Screen.Sound(s.part) })
         is Screen.Sound -> SoundScreen(vm, s.part, onBack = { screen = Screen.Keys(s.part) })

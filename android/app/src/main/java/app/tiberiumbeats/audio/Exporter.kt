@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import app.tiberiumbeats.model.ProjectState
+import app.tiberiumbeats.model.encodeSong
 import java.io.File
 
 enum class ExportFormat(val label: String, val sampleRate: Int, val bitDepth: Int) {
@@ -43,10 +44,15 @@ object Exporter {
         dir.listFiles()?.forEach { it.delete() }
         val base = project.name.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifBlank { "beat" }
         val file = File(dir, "$base.wav")
-        val res = NativeEngine.nativeExport(
+        // With blocks on the song timeline, the whole song is exported; otherwise the loop, repeated.
+        val res = if (!project.song.isEmpty) NativeEngine.nativeExportSong(
+            project.encodeSong(), format.sampleRate, format.bitDepth,
+            loudness.lufs ?: -14f, loudness.lufs != null, file.absolutePath, progress
+        ) else NativeEngine.nativeExport(
             project.encode(), bars, format.sampleRate, format.bitDepth,
             loudness.lufs ?: -14f, loudness.lufs != null, file.absolutePath, progress
         ) ?: return null
+        if (res == null) return null
         val where = saveToMusic(context, file)
         return ExportOutcome(file, where, res[0], res[1], res[2])
     }

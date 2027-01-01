@@ -85,7 +85,10 @@ data class ProjectState(
     val keys: List<KeysPartState> = emptyList(),
     val scaleRoot: Int = 9,           // 0 = C ... 9 = A
     val scale: String = "Minor",
-    val audio: List<AudioPartState> = emptyList()
+    val audio: List<AudioPartState> = emptyList(),
+    val loops: List<LoopState> = emptyList(),   // every loop's steps and notes (see Song.kt)
+    val currentLoop: Int = 0,                   // the loop on screen
+    val song: SongState = SongState()
 ) {
     val scaleKind: Scale get() = Scale.entries.firstOrNull { it.name == scale } ?: Scale.Minor
 

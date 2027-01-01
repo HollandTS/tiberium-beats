@@ -35,6 +35,24 @@ import app.tiberiumbeats.model.SoundType
 import app.tiberiumbeats.model.Starters
 import app.tiberiumbeats.model.StepState
 import app.tiberiumbeats.model.filled
+import app.tiberiumbeats.model.ClipState
+import app.tiberiumbeats.model.LoopState
+import app.tiberiumbeats.model.MAX_LOOPS
+import app.tiberiumbeats.model.MAX_SONG_BARS
+import app.tiberiumbeats.model.TrackRef
+import app.tiberiumbeats.model.duplicatedAt
+import app.tiberiumbeats.model.encodeSong
+import app.tiberiumbeats.model.loopCount
+import app.tiberiumbeats.model.loopLetter
+import app.tiberiumbeats.model.mapLoops
+import app.tiberiumbeats.model.placed
+import app.tiberiumbeats.model.removedAt
+import app.tiberiumbeats.model.switchLoop
+import app.tiberiumbeats.model.syncedLoops
+import app.tiberiumbeats.model.track
+import app.tiberiumbeats.model.withLoopData
+import app.tiberiumbeats.model.withTrack
+import app.tiberiumbeats.model.withoutLoop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -86,6 +104,10 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     // Play position in 1/16 steps (with fractions), -1 when stopped.
     private val _position = MutableStateFlow(-1f)
     val position: StateFlow<Float> = _position.asStateFlow()
+
+    /** True while the song screen plays the song instead of the current loop. */
+    private val _songMode = MutableStateFlow(false)
+    val songMode: StateFlow<Boolean> = _songMode.asStateFlow()
 
     private val _recording = MutableStateFlow(false)
     val recording: StateFlow<Boolean> = _recording.asStateFlow()
@@ -272,12 +294,15 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeRow(row: Int) = edit { p ->
-        if (row !in p.rows.indices) p else p.copy(rows = p.rows.toMutableList().also { it.removeAt(row) })
+        if (row !in p.rows.indices) p
+        else p.mapLoops { l -> l.copy(drumSteps = l.drumSteps.withoutIndex(row)) }
+            .copy(rows = p.rows.toMutableList().also { it.removeAt(row) })
     }
 
     fun duplicateRow(row: Int) = edit { p ->
         if (row !in p.rows.indices || p.rows.size >= MAX_ROWS) p
-        else p.copy(rows = p.rows.toMutableList().also { it.add(row + 1, it[row].copy(name = it[row].name + " 2")) })
+        else p.mapLoops { l -> l.copy(drumSteps = l.drumSteps.withCopyAt(row)) }
+            .copy(rows = p.rows.toMutableList().also { it.add(row + 1, it[row].copy(name = it[row].name + " 2")) })
     }
 
     fun setNumSteps(n: Int) = edit { p ->
@@ -292,7 +317,12 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     fun setTempo(bpm: Float, keepUndo: Boolean = false) = edit(keepUndo) { it.copy(tempo = bpm.coerceIn(40f, 300f)) }
     fun setSwing(sw: Float, keepUndo: Boolean = false) = edit(keepUndo) { it.copy(swing = sw.coerceIn(0f, 0.75f)) }
     fun setKit(kit: String) = edit { Kits.apply(it, kit) }
-    fun loadStarter(which: Int) = edit { Starters.make(which, it.name) }
+    /** Replaces this loop's drums with a starter beat. Other loops lose their drum steps, since the rows change. */
+    fun loadStarter(which: Int) = edit { p ->
+        val s = Starters.make(which, p.name)
+        val loops = p.syncedLoops().mapIndexed { i, l -> if (i == p.currentLoop) l else l.copy(drumSteps = emptyList()) }
+        p.copy(rows = s.rows, numSteps = s.numSteps, tempo = s.tempo, swing = s.swing, kit = s.kit, loops = loops)
+    }
     fun setMaster(glue: Float, punch: Float, air: Float, monoBass: Boolean) =
         edit(false) { it.copy(glue = glue, punch = punch, air = air, monoBass = monoBass) }
     fun rename(name: String) = edit(false) { it.copy(name = name.take(40).ifBlank { "My beat" }) }
@@ -317,12 +347,18 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeKeysPart(part: Int) {
         allKeysUp(part)
-        edit { p -> if (part !in p.keys.indices) p else p.copy(keys = p.keys.toMutableList().also { it.removeAt(part) }) }
+        edit { p ->
+            if (part !in p.keys.indices) p
+            else p.mapLoops { l -> l.copy(notes = l.notes.withoutIndex(part), partLengths = l.partLengths.withoutIndex(part)) }
+                .copy(keys = p.keys.toMutableList().also { it.removeAt(part) }, song = p.song.copy(keys = p.song.keys.removedAt(part)))
+        }
     }
 
     fun duplicateKeysPart(part: Int) = edit { p ->
         if (part !in p.keys.indices || p.keys.size >= MAX_KEYS_PARTS) p
-        else p.copy(keys = p.keys.toMutableList().also { it.add(part + 1, it[part].copy(name = it[part].name + " 2")) })
+        else p.mapLoops { l -> l.copy(notes = l.notes.withCopyAt(part), partLengths = l.partLengths.withCopyAt(part)) }
+            .copy(keys = p.keys.toMutableList().also { it.add(part + 1, it[part].copy(name = it[part].name + " 2")) },
+                song = p.song.copy(keys = p.song.keys.duplicatedAt(part)))
     }
 
     fun renameKeysPart(part: Int, name: String) = editPart(part, false) { it.copy(name = name.take(24).ifBlank { it.name }) }
@@ -460,6 +496,103 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopRecording() { _recording.value = false; recordStarts.clear() }
 
+    // ------------------------------------------------------------ loops
+
+    /** Shows another loop in the editors. */
+    fun selectLoop(i: Int) = edit(false) { it.switchLoop(i) }
+
+    /** Adds a loop after the others and shows it. copy = start from the current loop's steps and notes. */
+    fun addLoop(copy: Boolean) = edit { p ->
+        val list = p.syncedLoops()
+        if (list.size >= MAX_LOOPS) return@edit p
+        val cur = list[p.currentLoop]
+        val fresh = if (copy) cur.copy(name = "Loop ${loopLetter(list.size)}")
+        else LoopState(name = "Loop ${loopLetter(list.size)}", numSteps = cur.numSteps, partLengths = cur.partLengths)
+        p.copy(loops = list + fresh).switchLoop(list.size)
+    }
+
+    fun renameLoop(i: Int, name: String) = edit(false) { p ->
+        val list = p.syncedLoops()
+        if (i !in list.indices) p else p.copy(loops = list.toMutableList().also { it[i] = it[i].copy(name = name.take(20).ifBlank { it[i].name }) })
+    }
+
+    /** Deletes a loop and its blocks in the song. The last loop can't be deleted. */
+    fun deleteLoop(i: Int) = edit { p ->
+        val list = p.syncedLoops().toMutableList()
+        if (list.size <= 1 || i !in list.indices) return@edit p
+        list.removeAt(i)
+        val next = (if (p.currentLoop > i) p.currentLoop - 1 else p.currentLoop).coerceIn(0, list.size - 1)
+        p.copy(loops = list, currentLoop = next, song = p.song.withoutLoop(i)).withLoopData(list[next])
+    }
+
+    // ------------------------------------------------------------ song
+
+    /** Plays the song (true) or the current loop (false). The song screen turns this on. */
+    fun setSongMode(on: Boolean) {
+        if (_songMode.value == on) return
+        val wasPlaying = _playing.value
+        if (wasPlaying) togglePlay()
+        _songMode.value = on
+        pushToEngine(_project.value)
+    }
+
+    /** How many bars loop `loop` lasts on a track. */
+    fun loopBars(loop: Int, t: TrackRef): Int {
+        val p = _project.value
+        val l = p.syncedLoops().getOrNull(loop) ?: return 1
+        val steps = when (t) {
+            TrackRef.Drums -> l.numSteps
+            is TrackRef.Keys -> l.partLengths.getOrNull(t.part) ?: 16
+            is TrackRef.Mic -> p.audio.getOrNull(t.part)?.lengthSteps ?: 16
+        }
+        return maxOf(1, (steps + 15) / 16)
+    }
+
+    /** Puts loop `loop` on a track at bar `start`. */
+    fun placeClip(t: TrackRef, start: Int, loop: Int) = edit { p ->
+        val bars = loopBars(loop, t).coerceAtMost(MAX_SONG_BARS - start)
+        if (start !in 0 until MAX_SONG_BARS || bars <= 0) p
+        else p.copy(song = p.song.withTrack(t, p.song.track(t).placed(ClipState(start, bars, loop))))
+    }
+
+    /** Puts a whole loop (every part that has something in it) at bar `start`. */
+    fun placeWholeLoop(start: Int, loop: Int) = edit { p ->
+        if (start !in 0 until MAX_SONG_BARS) return@edit p
+        val l = p.syncedLoops().getOrNull(loop) ?: return@edit p
+        val tracks = buildList<TrackRef> {
+            if (l.drumSteps.any { r -> r.any { it.v > 0f } }) add(TrackRef.Drums)
+            p.keys.indices.forEach { if (l.notes.getOrNull(it)?.isNotEmpty() == true) add(TrackRef.Keys(it)) }
+            p.audio.indices.forEach { if (p.audio[it].file != null) add(TrackRef.Mic(it)) }
+        }
+        if (tracks.isEmpty()) return@edit p
+        val bars = tracks.maxOf { loopBars(loop, it) }.coerceAtMost(MAX_SONG_BARS - start)
+        var song = p.song
+        for (t in tracks) song = song.withTrack(t, song.track(t).placed(ClipState(start, bars, loop)))
+        p.copy(song = song)
+    }
+
+    fun removeClip(t: TrackRef, index: Int) = edit { p ->
+        val c = p.song.track(t)
+        if (index !in c.indices) p else p.copy(song = p.song.withTrack(t, c.toMutableList().also { it.removeAt(index) }))
+    }
+
+    /** Moves or resizes a block. Drags skip undo; call markUndoPoint() when a drag starts. */
+    fun updateClip(t: TrackRef, index: Int, start: Int, bars: Int, keepUndo: Boolean = false) = edit(keepUndo) { p ->
+        val c = p.song.track(t)
+        if (index !in c.indices) return@edit p
+        val s = start.coerceIn(0, MAX_SONG_BARS - 1)
+        val b = bars.coerceIn(1, MAX_SONG_BARS - s)
+        val others = c.toMutableList().also { it.removeAt(index) }
+        p.copy(song = p.song.withTrack(t, others.placed(c[index].copy(start = s, bars = b))))
+    }
+
+    fun setClipLoop(t: TrackRef, index: Int, loop: Int) = edit { p ->
+        val c = p.song.track(t)
+        if (index !in c.indices) p else p.copy(song = p.song.withTrack(t, c.toMutableList().also { it[index] = it[index].copy(loop = loop) }))
+    }
+
+    fun clearSong() = edit { it.copy(song = app.tiberiumbeats.model.SongState()) }
+
     // ------------------------------------------------------------ mic parts
 
     private fun editAudio(part: Int, keepUndo: Boolean = true, change: (AudioPartState) -> AudioPartState) = edit(keepUndo) { p ->
@@ -478,7 +611,8 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeAudioPart(part: Int) = edit { p ->
-        if (part !in p.audio.indices) p else p.copy(audio = p.audio.toMutableList().also { it.removeAt(part) })
+        if (part !in p.audio.indices) p
+        else p.copy(audio = p.audio.toMutableList().also { it.removeAt(part) }, song = p.song.copy(audio = p.song.audio.removedAt(part)))
     }
 
     fun renameAudioPart(part: Int, name: String) = editAudio(part, false) { it.copy(name = name.take(24).ifBlank { it.name }) }
@@ -539,6 +673,7 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
         val p = _project.value
         if (part !in p.audio.indices || !startMic()) return
         if (_mic.value is MicState.Waiting || _mic.value is MicState.Recording) return
+        setSongMode(false)
         val len = p.audio[part].lengthSteps
         val start: Int
         if (_playing.value) {
@@ -716,7 +851,8 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun pushToEngine(p: ProjectState) {
         syncSamples(p)
-        NativeEngine.nativeSetPattern(p.encode())
+        if (_songMode.value && !p.song.isEmpty) NativeEngine.nativeSetSong(p.encodeSong())
+        else NativeEngine.nativeSetPattern(p.encode())
         NativeEngine.nativeSetMaster(p.glue, p.punch, p.air, if (p.monoBass) 120f else 0f)
     }
 
@@ -773,6 +909,7 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
     private fun switchTo(id: String, state: ProjectState) {
         saveNow()
         cancelTake()
+        _songMode.value = false
         if (_playing.value) togglePlay()
         projectId = id
         store.currentId = id
@@ -835,6 +972,9 @@ class BeatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelExport() { exportCancelled = true }
     fun resetExport() { if (_export.value !is ExportState.Running) _export.value = ExportState.Idle }
+
+    private fun <T> List<T>.withoutIndex(i: Int): List<T> = if (i in indices) toMutableList().also { it.removeAt(i) } else this
+    private fun <T> List<T>.withCopyAt(i: Int): List<T> = if (i in indices) toMutableList().also { it.add(i + 1, it[i]) } else this
 
     override fun onCleared() {
         saveNow()

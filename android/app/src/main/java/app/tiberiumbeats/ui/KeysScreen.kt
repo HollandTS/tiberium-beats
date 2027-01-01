@@ -65,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.tiberiumbeats.model.Scale
+import app.tiberiumbeats.model.loopCount
+import app.tiberiumbeats.model.loopName
 import app.tiberiumbeats.model.noteName
 import kotlin.math.log10
 import kotlin.math.roundToInt
@@ -146,8 +148,10 @@ fun KeysScreen(vm: BeatViewModel, partIndex: Int, onBack: () -> Unit, onSound: (
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to the loop") }
                 },
                 title = {
-                    Text(part.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.combinedClickableCompat { rename = true })
+                    Column(Modifier.combinedClickableCompat { rename = true }) {
+                        Text(part.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (project.loopCount > 1) Text(project.loopName(project.currentLoop), fontSize = 12.sp, color = TbColors.TextDim)
+                    }
                 },
                 actions = actions
             )

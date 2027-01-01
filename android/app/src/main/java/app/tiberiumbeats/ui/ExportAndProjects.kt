@@ -63,14 +63,20 @@ fun ExportSheet(vm: BeatViewModel, project: ProjectState, onDismiss: () -> Unit)
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Export song", style = MaterialTheme.typography.titleLarge)
             Text("Song length", fontWeight = FontWeight.SemiBold)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(4, 8, 16, 32, 64).forEach { b ->
-                    FilterChip(selected = bars == b, onClick = { bars = b }, label = { Text("$b bars") })
+            if (!project.song.isEmpty) {
+                val secs = project.secondsForBars(project.song.bars).roundToInt()
+                Text("Your whole song: ${project.song.bars} bars, about ${secs / 60}:${"%02d".format(secs % 60)} long.",
+                    color = TbColors.TextDim, fontSize = 13.sp)
+            } else {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(4, 8, 16, 32, 64).forEach { b ->
+                        FilterChip(selected = bars == b, onClick = { bars = b }, label = { Text("$b bars") })
+                    }
                 }
+                val secs = project.secondsForBars(bars).roundToInt()
+                Text("About ${secs / 60}:${"%02d".format(secs % 60)} long. Your loop repeats for the whole song. Place loops on the Song screen to build a real song.",
+                    color = TbColors.TextDim, fontSize = 13.sp)
             }
-            val secs = project.secondsForBars(bars).roundToInt()
-            Text("About ${secs / 60}:${"%02d".format(secs % 60)} long. Your loop repeats for the whole song.",
-                color = TbColors.TextDim, fontSize = 13.sp)
             Text("Format", fontWeight = FontWeight.SemiBold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ExportFormat.entries.forEach { f ->

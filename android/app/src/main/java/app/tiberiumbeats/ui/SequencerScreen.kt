@@ -30,6 +30,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import app.tiberiumbeats.model.loopName
+import app.tiberiumbeats.model.loopCount
+import app.tiberiumbeats.model.MAX_LOOPS
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileDownload
@@ -96,7 +101,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (Int) -> Unit) {
+fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (Int) -> Unit, onOpenSong: () -> Unit) {
     val project by vm.project.collectAsState()
     val playing by vm.playing.collectAsState()
     val step by vm.currentStep.collectAsState()
@@ -201,7 +206,8 @@ fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (In
                     canAdd = project.keys.size < MAX_KEYS_PARTS || project.audio.size < MAX_AUDIO_PARTS,
                     onOpen = onOpenPart,
                     onOpenMic = onOpenMic,
-                    onAdd = { showAddPart = true }
+                    onAdd = { showAddPart = true },
+                    leading = { LoopPicker(vm, onOpenSong) }
                 )
                 if (pageCount > 1) {
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
@@ -281,13 +287,14 @@ fun SequencerScreen(vm: BeatViewModel, onOpenPart: (Int) -> Unit, onOpenMic: (In
 @Composable
 private fun PartsStrip(
     names: List<String>, muted: List<Boolean>, micNames: List<String>, micMuted: List<Boolean>, canAdd: Boolean,
-    onOpen: (Int) -> Unit, onOpenMic: (Int) -> Unit, onAdd: () -> Unit
+    onOpen: (Int) -> Unit, onOpenMic: (Int) -> Unit, onAdd: () -> Unit, leading: @Composable () -> Unit = {}
 ) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        leading()
         FilterChip(selected = true, onClick = {}, label = { Text("Drums") })
         names.forEachIndexed { i, n ->
             FilterChip(selected = false, onClick = { onOpen(i) },
@@ -302,6 +309,51 @@ private fun PartsStrip(
         if (canAdd) AssistChip(onClick = onAdd, label = { Text("Add") },
             leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp)) })
     }
+}
+
+/** The song button and the loop on screen, with a menu to switch, add, rename and delete loops. */
+@Composable
+private fun LoopPicker(vm: BeatViewModel, onOpenSong: () -> Unit) {
+    val project by vm.project.collectAsState()
+    var menu by remember { mutableStateOf(false) }
+    var rename by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val cur = project.currentLoop
+    AssistChip(onClick = onOpenSong, label = { Text("Song") },
+        leadingIcon = { Icon(Icons.Filled.Timeline, contentDescription = null, modifier = Modifier.size(18.dp)) })
+    Box {
+        AssistChip(
+            onClick = { menu = true },
+            label = { Text(project.loopName(cur), maxLines = 1) },
+            leadingIcon = { Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(loopColor(cur))) },
+            trailingIcon = { Icon(Icons.Filled.ArrowDropDown, contentDescription = "Change loop", modifier = Modifier.size(18.dp)) }
+        )
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            for (i in 0 until project.loopCount) {
+                DropdownMenuItem(
+                    text = { Text(if (i == cur) "✓ ${project.loopName(i)}" else project.loopName(i)) },
+                    leadingIcon = { Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(loopColor(i))) },
+                    onClick = { menu = false; vm.selectLoop(i) }
+                )
+            }
+            HorizontalDivider()
+            if (project.loopCount < MAX_LOOPS) {
+                DropdownMenuItem(text = { Text("New empty loop") }, onClick = { menu = false; vm.addLoop(copy = false) })
+                DropdownMenuItem(text = { Text("Copy this loop") }, onClick = { menu = false; vm.addLoop(copy = true) })
+            }
+            DropdownMenuItem(text = { Text("Rename this loop") }, onClick = { menu = false; rename = true })
+            if (project.loopCount > 1) DropdownMenuItem(text = { Text("Delete this loop", color = TbColors.Danger) },
+                onClick = { menu = false; confirmDelete = true })
+        }
+    }
+    if (rename) RenameDialog(project.loopName(cur), onDone = { vm.renameLoop(cur, it); rename = false }, onDismiss = { rename = false })
+    if (confirmDelete) AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        title = { Text("Delete ${project.loopName(cur)}?") },
+        text = { Text("Its steps, notes and blocks in the song go too. You can get it back with Undo.") },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; vm.deleteLoop(cur) }) { Text("Delete", color = TbColors.Danger) } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+    )
 }
 
 @Composable
