@@ -105,7 +105,7 @@ private fun PlayButton(vm: BeatViewModel) {
     }
 }
 
-private fun panLabel(p: Float): String = when {
+private fun mixPanLabel(p: Float): String = when {
     p < -0.02f -> "L ${(-p * 100).roundToInt()}"
     p > 0.02f -> "R ${(p * 100).roundToInt()}"
     else -> "Center"
@@ -160,7 +160,7 @@ fun MixerScreen(vm: BeatViewModel, onBack: () -> Unit, onOpenTrack: (MixTrack) -
                     val pan = project.trackPan(t)
                     LabeledSlider("Volume", vol, 0f..1.5f, { "${(it * 100).roundToInt()}%" },
                         onStart = vm::markUndoPoint) { vm.setTrackMix(t, it, pan) }
-                    LabeledSlider("Pan", pan, -1f..1f, ::panLabel, onStart = vm::markUndoPoint) {
+                    LabeledSlider("Pan", pan, -1f..1f, ::mixPanLabel, onStart = vm::markUndoPoint) {
                         vm.setTrackMix(t, vol, if (kotlin.math.abs(it) < 0.04f) 0f else it)
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
